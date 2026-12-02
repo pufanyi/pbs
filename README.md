@@ -50,3 +50,7 @@ You can also invoke `latexmk main.tex` directly, or upload this directory to Ove
   - Notes & summaries: `studynote`, `transnote`, `warningbox`, `summarybox`
   - Helpers: `\term{中文}{English}`, `\eng{English}`, `\todo{...}`
 - **Print layout**: Change `oneside,openany` to `twoside,openright` in `\documentclass[...]{ctexbook}` inside `main.tex`.
+
+## License
+
+This translation and study notes are licensed under [CC BY-NC-SA 4.0](LICENSE) (Attribution-NonCommercial-ShareAlike 4.0 International), matching the license of the original book [*Physics-Based Simulation*](https://phys-sim-book.github.io/).
