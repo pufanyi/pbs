@@ -2,6 +2,8 @@
 
 LaTeX book template for studying and translating [*Physics-Based Simulation*](https://phys-sim-book.github.io/) (Version 1.0.3) into Chinese using XeLaTeX (`ctexbook`) and Biber (`biblatex`).
 
+[PDF](physics-based-simulator.pdf)
+
 ## Directory Structure
 
 ```text
