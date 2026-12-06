@@ -1,0 +1,156 @@
+\chapter{投影牛顿法}
+\label{ch:projected-newton}
+
+\section{牛顿法的收敛性问题}
+\label{sec:convergence-of-newton}
+
+在求解隐式欧拉时间积分所对应的极小化问题（\cref{eq:lec2:optimization_IE}）时，使用牛顿法（见\cref{alg:lec1:newton_method_IE}）求解由此产生的非线性方程组是一种可行策略。这等价于令增量势能的梯度为零：
+\[
+  \grad E(x) = 0.
+\]
+
+然而，当将该方法应用于非线性弹性问题（特别是 \term{Neo-Hookean 模型}{Neo-Hookean model}）时，并不能总是保证收敛。截断误差的存在——尤其是在大时间步长或大形变场景下——会对收敛过程产生不利影响。
+
+\begin{example}[牛顿法收敛性问题示例]
+  \label{exp:lec3:newton_conv_issue}
+  为阐明牛顿法不收敛的问题，考虑一个目标函数为
+  \[
+    f(x) = \ln\bigl(e^{-x} + e^{x}\bigr)
+  \]
+  的一维极小化问题。我们在 $x = 2$ 处对函数求值，并用二次能量 $g(x)$ 对其进行局部近似，其中
+  \[
+    g(x) = f(2) + f'(2)(x - 2) + \frac{1}{2} f''(2)(x - 2)^2.
+  \]
+  将 $f(x)$ 与 $g(x)$ 绘制在同一张图中（\cref{fig:lec3:newton_issue_plot}），可以清楚地看到：下一次迭代将越过真实目标，落在一个距离真实解 $x = 0$ 更远的点（$x = -11.645$）上。后续迭代会进一步放大这一偏差，最终导致迭代轨迹发散。值得注意的是，本例所讨论的 $f(x) = \ln(e^{-x} + e^{x})$ 甚至是一个凸函数；当牛顿法应用于非凸的弹性势能时，问题会变得更加复杂。
+  \begin{center}
+    \includegraphics[width=0.52\textwidth]{ch03/newton_issue_plot.jpg}
+    \captionof{figure}[牛顿法发散示例]{\textbf{牛顿法发散示例。}在 $x = 2$ 处对 $\min_x E(x) = \ln(e^{-x} + e^{x})$ 执行一次牛顿迭代的结果。}
+    \label{fig:lec3:newton_issue_plot}
+  \end{center}
+\end{example}
+
+\begin{remark}[能量的凸性]
+  \label{rem:lec3:convexity}
+  凸函数的特征是在其整个定义域上二阶导数均为\term{对称正定}{symmetric and positive-definite, SPD}矩阵。相反，计算机图形学中大多数非线性弹性模型的能量具有\term{旋转不变性}{rotation invariance}，即无论物体或单元处于何种旋转朝向，能量值都保持不变。这种旋转不变性会导致能量的\textbf{非凸性}，从而使优化过程更加复杂。
+\end{remark}
+
+\begin{definition}[对称正定性]
+  \label{def:lec3:spd}
+  方阵 $A \in \R^{n \times n}$ 称为\term{对称正定}{symmetric positive-definite}矩阵，当且仅当满足：
+  \begin{itemize}
+    \item $A = A\T$，且
+    \item 对任意 $v \in \R^n,\ v \neq 0$，都有 $v\T A v > 0$。
+  \end{itemize}
+\end{definition}
+
+与直接求解非线性方程组不同，极小化问题提供了一个能量度量，使我们能够借助一种称为\term{线搜索}{line search}的技术来保证全局收敛性。
+
+\section{线搜索}
+\label{sec:line-search}
+
+在迭代极小化方法中，\term{线搜索}{line search}是一种在每次迭代中选取步长比例的技术，以确保目标能量在新迭代点处严格下降。
+
+具体而言，对于牛顿法，我们将\cref{alg:lec1:newton_method_IE} 的第~4~行从 $x^i \leftarrow x$ 修改为 $x^i \leftarrow x^i + \alpha (x - x^i)$，其中 $\alpha \in (0, 1]$ 是保证能量下降所必需的\term{步长}{step size}。这引出了两个关键问题：这样的 $\alpha$ 是否总是存在？以及如何计算 $\alpha$？
+
+\begin{remark}[$\alpha$ 的存在性]
+  \label{rem:lec3:line_search_existence}
+  对于光滑目标能量 $E(x)$，在满足 $\grad E(x^i) \neq 0$ 的点 $x^i$ 处，若搜索方向 $p = x - x^i$ 为\term{下降方向}{descent direction}，即满足 $p\T \grad E(x^i) < 0$，则必然存在 $\alpha > 0$ 使得 $E(x^i + \alpha p) < E(x^i)$。
+\end{remark}
+
+\begin{method}[回溯线搜索]
+  \label{met:lec3:backtracking}
+  给定一个下降方向，我们可以通过从 $1$ 开始不断将 $\alpha$ 减半，直至新位置处的能量小于当前能量，从而找到一个足够大的步长 $\alpha$（见\cref{alg:lec3:line_search}）。
+
+  \vspace{0.5em}
+  \begin{algorithm}[H]
+    \caption{回溯线搜索算法}
+    \label{alg:lec3:line_search}
+    \KwResult{$\alpha$}
+    $\alpha \leftarrow 1$\;
+    \While{$E(x^i + \alpha p) > E(x^i)$}{
+      $\alpha \leftarrow \alpha / 2$\;
+    }
+  \end{algorithm}
+\end{method}
+
+\begin{remark}[其他线搜索方法]
+  \label{rem:lec3:other_line_search}
+  还有其他线搜索方法试图通过多项式插值来寻找步长 $\alpha$，使新位置处的能量更接近线段 $x^i + s p$（$s \in (0, 1]$）上的局部极小值。然而，这类方法通常计算开销更高，未必能够缩短优化的整体实际运行时间。
+\end{remark}
+
+引入线搜索后，只要牛顿法能够始终生成下降搜索方向，那么对于任意具有下界的光滑能量以及任意初始构型，该方法都能保证收敛。我们知道，在第 $i$ 次迭代中有
+\[
+  p = -(\grad^2 E(x^i))\inv \grad E(x^i), \qquad
+  p\T \grad E(x^i) = -\grad E(x^i)\T (\grad^2 E(x^i))\invT \grad E(x^i).
+\]
+对于凸能量，$\grad^2 E(x^i)$ 始终是对称正定（SPD）的，从而 $(\grad^2 E(x^i))\invT$ 也是对称正定的，这保证了 $p$ 始终是下降方向。然而，对于非凸能量，这一性质并不总能成立。解决该问题的一种思路是在局部使用凸能量代理来近似原能量。
+
+\section{基于梯度的优化}
+\label{sec:grad-based-opt}
+
+标准牛顿法的搜索方向是通过极小化目标能量的局部二次近似计算得到的：
+\begin{equation}
+  \label{eq:lec3:search_direction}
+  p = \argmin_{\Delta x} \left( E(x^i) + \Delta x\T \grad E(x^i) + \frac{1}{2} \Delta x\T P \Delta x \right),
+\end{equation}
+其中 $P = \grad^2 E(x^i)$。在一般的\term{基于梯度的优化}{gradient-based optimization}方法中，可以使用任意\term{代理矩阵}{proxy matrix} $P$ 通过\cref{eq:lec3:search_direction} 计算搜索方向 $p$。令 $P = I$ 即得到 $p = -\grad E(x^i)$，这正是标准的\term{梯度下降法}{gradient descent method}。由于其能量近似阶数较低，梯度下降法的收敛速度慢于牛顿法。代理矩阵 $P$ 越接近海森矩阵 $\grad^2 E(x^i)$，收敛速度越快。因此，采用海森矩阵的 SPD 近似作为代理矩阵，既能保证搜索方向始终为下降方向，又能保持接近二阶的收敛速度。这相当于在局部使用凸能量代理来近似非凸能量。
+
+获得这种 SPD 近似的一种直接方法是：先求解如下问题，将 $\grad^2 E(x^i)$ 投影到距其最近的半正定矩阵上：
+\[
+  \min_{P} \frobnorm{P - \grad^2 E(x^i)} \quad \text{s.t.} \quad v\T P v \ge 0 \quad \forall v \neq 0,
+\]
+然后再引入微小扰动以确保 $P$ 可逆。上述投影问题的解为 $P = Q \hat{\Lambda} Q\inv$，其中 $\grad^2 E(x^i) = Q \Lambda Q\inv$ 是特征分解，且当 $\Lambda_{ij} > 0$ 时 $\hat{\Lambda}_{ij} = \Lambda_{ij}$，否则 $\hat{\Lambda}_{ij} = 0$。直观上看，$P$ 就是将 $\grad^2 E(x^i)$ 的所有负特征值置零后得到的矩阵。
+
+\begin{definition}[特征分解]
+  \label{def:lec3:eigendecomposition}
+  方阵 $A \in \R^{n \times n}$ 的\term{特征分解}{eigendecomposition}为
+  \[
+    A = Q \Lambda Q\inv,
+  \]
+  其中 $Q = [q_1, q_2, \dots, q_n]$ 由 $A$ 的单位特征向量 $q_i$（$\norm{q_i} = 1$）组成；$\Lambda = \diag(\lambda_1, \lambda_2, \dots, \lambda_n)$，$\lambda_1 \ge \lambda_2 \ge \dots \ge \lambda_n$ 为 $A$ 的特征值；且满足 $A q_i = \lambda_i q_i$。
+\end{definition}
+
+然而，在仿真中，$\grad^2 E(x^i)$ 通常是一个大型稀疏矩阵，直接对其进行特征分解的计算代价极其高昂。幸运的是，本书后续将看到，固体仿真中的增量势可以表示为定义在局部\term{模板}{stencil}（例如二维有限元网格中的单个三角形）上的若干能量项的可分离之和：
+\[
+  E(x) = \sum_j E_j(\vx_{j1}, \vx_{j2}, \dots),
+\]
+其中 $\vx_{jk}$ 是与局部能量 $E_j$ 相关联的节点。因此，我们只需将每个仅涉及少量节点的局部海森矩阵 $\grad^2 E_j$ 的负特征值置零，再将它们装配汇总，即可方便地得到一个相当优良的全局 SPD 近似。
+
+\begin{example}[局部投影方法]
+  \label{exp:lec3:local_projection}
+  考虑在包含 $10{,}201$ 个节点与 $20{,}000$ 个三角形的二维三角形网格上进行弹性仿真，其全局海森矩阵 $\grad^2 E(x)$ 的维数为 $20{,}402 \times 20{,}402$。若采用上述\term{局部投影}{local projection}方法，则只需对 $20{,}000$ 个 $6 \times 6$ 矩阵执行特征分解。考虑到对 $n \times n$ 矩阵进行特征分解的计算复杂度高于 $O(n^2)$，仅凭这一粗略估计便可知，在此类中等规模问题中，采用局部投影方法即可带来超过 $500\times$ 的加速。
+\end{example}
+
+此外，由于 $\grad^2 E(x^i)$ 中的质量矩阵本身是 SPD 的，而 SPD 矩阵与半正定矩阵之和仍为 SPD，因此在对其余局部矩阵做投影时无需再额外引入扰动。至此，我们将用于后向欧拉时间积分的全局收敛\term{投影牛顿法}{Projected Newton method}总结在\cref{alg:lec3:PN_method_IE} 中。
+
+\begin{algorithm}[H]
+  \SetKwRepeat{Do}{do}{while}
+  \caption{用于后向欧拉时间积分的投影牛顿法}
+  \label{alg:lec3:PN_method_IE}
+  \KwResult{$\xnp,\ \velnp$}
+  $x^i \leftarrow \xn$\;
+  \Do{$\norm{p}_\infty / \dt > \epsilon$}{
+    $P \leftarrow \mathrm{SPDProjection}(\grad^2 E(x^i))$\;
+    $p \leftarrow -P\inv \grad E(x^i)$\;
+    $\alpha \leftarrow \mathrm{BackTrackingLineSearch}(x^i, p)$\;
+    $x^i \leftarrow x^i + \alpha p$\;
+  }
+  $\xnp \leftarrow x^i$\;
+  $\velnp \leftarrow (\xnp - \xn)/\dt$\;
+\end{algorithm}
+
+\begin{remark}[终止准则]
+  \label{rem:lec3:stopping_criteria}
+  由\cref{eq:lec3:search_direction} 可知，$\norm{p}$ 可以解释为当前估计 $x^i$ 到最优解距离的二次近似。因此，我们采用 $\norm{p}_\infty / \dt$ 作为更直观的\term{终止准则}{stopping criteria}度量：将其转化为速度量纲，并取所有节点上的最大幅值。
+\end{remark}
+
+\section{小结}
+\label{sec:ch03-summary}
+
+\begin{itemize}
+  \item 在剖析了传统牛顿法即使在光滑凸能量上也可能出现的收敛性问题之后，我们引入了回溯\textbf{线搜索}方案来极小化隐式欧拉时间积分的增量势，从而确保全局收敛性。
+  \item 为保证总能找到正的步长，需要将增量势的海森矩阵投影到附近的对称正定（SPD）矩阵上。这种 \textbf{SPD 投影}可以通过消除每个仅涉及少量节点的非凸局部能量模板海森矩阵的负特征值来高效实现。
+  \item 我们还利用牛顿搜索方向引入了一种\textbf{收敛准则}，为设置容差提供了更加直观且一致的方式。
+\end{itemize}
+
+在下一章中，我们将通过一个简单的二维案例研究，完整演示至此涵盖的全部内容。

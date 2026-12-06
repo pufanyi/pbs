@@ -18,7 +18,9 @@ LaTeX book template for studying and translating [*Physics-Based Simulation*](ht
     ├── 00-preface.tex
     └── part01-optimization/
         ├── ch01-discrete-space-and-time.tex
-        └── ch02-optimization-framework.tex
+        ├── ch02-optimization-framework.tex
+        ├── ch03-projected-newton.tex
+        └── ch04-case-study-2d-mass-spring.tex
 ```
 
 ## Build
