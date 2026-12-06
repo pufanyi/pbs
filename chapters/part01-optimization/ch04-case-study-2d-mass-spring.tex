@@ -1,0 +1,669 @@
+\chapter{案例研究：二维质点-弹簧系统*}
+\label{ch:case-study-2d-mass-spring}
+
+至此，我们已经完成了对基于优化的固体仿真框架的顶层介绍。本章将详细阐述如何使用 \href{https://www.python.org/}{Python3}（CPU）与 \href{https://github.com/MuGdxy/muda}{MUDA}（GPU）实现一个简单的二维弹性动力学仿真器。
+
+本书中附带 Python CPU 与 MUDA GPU 实现的章节均在标题后以星号（*）标出。全部实现代码分别位于以下 GitHub 仓库的 \texttt{/1\_mass\_spring} 目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial}
+  \item MUDA（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu}
+\end{itemize}
+
+\section{空间与时间离散}
+\label{sec:ch04-discretizations}
+
+在表示固体几何时，我们采用网格结构。通过用边连接网格上的节点，可以进一步简化表示。为了便于构造几何（尤其是正方形这类规则形状），我们可以编写一个网格生成器，支持指定正方形的边长与所需的网格分辨率。
+
+\begin{lstlisting}[language=Python,caption={正方形网格生成（\texttt{square\_mesh.py}）},label={imp:lec4:square_mesh}]
+import numpy as np
+import os
+
+def generate(side_length, n_seg):
+    # sample nodes uniformly on a square
+    x = np.array([[0.0, 0.0]] * ((n_seg + 1) ** 2))
+    step = side_length / n_seg
+    for i in range(0, n_seg + 1):
+        for j in range(0, n_seg + 1):
+            x[i * (n_seg + 1) + j] = [-side_length / 2 + i * step, -side_length / 2 + j * step]
+
+    # connect the nodes with edges
+    e = []
+    # horizontal edges
+    for i in range(0, n_seg):
+        for j in range(0, n_seg + 1):
+            e.append([i * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j])
+    # vertical edges
+    for i in range(0, n_seg + 1):
+        for j in range(0, n_seg):
+            e.append([i * (n_seg + 1) + j, i * (n_seg + 1) + j + 1])
+    # diagonals
+    for i in range(0, n_seg):
+        for j in range(0, n_seg):
+            e.append([i * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j + 1])
+            e.append([(i + 1) * (n_seg + 1) + j, i * (n_seg + 1) + j + 1])
+
+    return [x, e]
+\end{lstlisting}
+
+在代码中，\texttt{n\_seg} 表示正方形每条边上划分的线段数。节点均匀分布在正方形上，并通过水平边、竖直边以及对角边相互连接。例如，调用 \texttt{generate(1.0, 4)} 将构造出如\cref{fig:lec4:square_mesh_4x4} 所示的网格。该实现使用了 \href{https://numpy.org/}{NumPy} 库的数组数据结构，能够便捷地处理后续步骤中所需的向量代数运算。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.35\textwidth]{ch04/square_mesh_4x4.jpg}
+  \caption[$4 \times 4$ 正方形网格]{\textbf{$4 \times 4$ 正方形网格。}调用上述正方形网格生成脚本中的 \texttt{generate(1.0, 4)} 所生成的网格。}
+  \label{fig:lec4:square_mesh_4x4}
+\end{figure}
+
+对于时间离散，我们采用隐式欧拉法。在第 $n$ 个时间步中需要极小化的增量势表示如下（记时间步长为 $h$）：
+\begin{equation}
+  \label{eq:lec4:IP}
+  E(x) = \frac{1}{2}\norm{x - (\xn + h \veln)}_M^2 + h^2 P(x).
+\end{equation}
+接下来，我们将分别实现惯性项与势能 $P(x)$ 的能量值、梯度以及海森矩阵的计算。
+
+\section{惯性项}
+\label{sec:ch04-inertia}
+
+对于惯性项，令 $\xt^n = \xn + h \veln$，我们有
+\[
+  E_I(x) = \frac{1}{2}\norm{x - \xt^n}_M^2, \quad \grad E_I(x) = M(x - \xt^n), \quad \text{以及} \quad \grad^2 E_I(x) = M,
+\]
+其实现十分直接：
+
+\begin{lstlisting}[language=Python,caption={惯性项能量、梯度与海森矩阵（\texttt{InertiaEnergy.py}）},label={imp:lec4:inertia_energy}]
+import numpy as np
+
+def val(x, x_tilde, m):
+    sum = 0.0
+    for i in range(0, len(x)):
+        diff = x[i] - x_tilde[i]
+        sum += 0.5 * m[i] * diff.dot(diff)
+    return sum
+
+def grad(x, x_tilde, m):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(x)):
+        g[i] = m[i] * (x[i] - x_tilde[i])
+    return g
+
+def hess(x, x_tilde, m):
+    IJV = [[0] * (len(x) * 2), [0] * (len(x) * 2), np.array([0.0] * (len(x) * 2))]
+    for i in range(0, len(x)):
+        for d in range(0, 2):
+            IJV[0][i * 2 + d] = i * 2 + d
+            IJV[1][i * 2 + d] = i * 2 + d
+            IJV[2][i * 2 + d] = m[i]
+    return IJV
+\end{lstlisting}
+
+其中函数 \texttt{val()}、\texttt{grad()} 和 \texttt{hess()} 分别负责计算惯性项的不同部分：
+\begin{itemize}
+  \item \texttt{val()}：计算惯性项的能量值；
+  \item \texttt{grad()}：计算惯性项的梯度；
+  \item \texttt{hess()}：计算惯性项的海森矩阵。
+\end{itemize}
+
+对于海森矩阵，我们采用了节省内存的稀疏存储方式：不分配大型二维数组来保存海森矩阵的全部元素，而是仅保留非零元素。这通过 \texttt{IJV} 三元组结构实现，它包含三个列表：
+\begin{enumerate}
+  \item \textbf{行索引}（Row Index）：标明每个非零元素所在的行位置；
+  \item \textbf{列索引}（Column Index）：标明每个非零元素所在的列位置；
+  \item \textbf{数值}（Value）：指定行列位置处的非零元素值。
+\end{enumerate}
+
+这种方法显著降低了内存占用以及后续处理的计算开销。
+
+\section{质点-弹簧势能}
+\label{sec:ch04-mass-spring-energy}
+
+在本案例研究中，我们只关注在系统中引入\term{质点-弹簧弹性势能}{mass-spring elasticity potential}。质点-弹簧弹性的思想是将网格的每一条边都视为一根弹簧。受\term{胡克定律}{Hooke's Law}启发，我们可以将边 $e$ 上的势能表示为：
+\begin{equation}
+  \label{eq:lec4:mass_sprint_E}
+  P_e(x) = l^2 \frac{1}{2} k \left(\frac{\norm{\vx_1 - \vx_2}^2}{l^2} - 1\right)^2.
+\end{equation}
+这里，$\vx_1$ 和 $\vx_2$ 表示该边两个端点的当前位置，$l$ 表示边的原始静止长度，$k$ 是控制弹簧刚度的参数。值得注意的是，当两端点之间的距离 $\norm{\vx_1 - \vx_2}$ 等于原始长度 $l$ 时，势能 $P_e(x)$ 取得全局最小值 $0$，此时弹簧不施加任何力。
+
+该表述的一个重要特点是在最前面乘以了因子 $l^2$。这类似于在固体区域上对弹簧能量进行积分，并选取各条边作为积分求积点。这种加权方式有助于在不同网格分辨率下保持刚度表现与参数 $k$ 之间的一致关系。
+
+与标准弹簧能量公式的另一处不同在于，我们避免了开平方根运算，而是直接使用 $\norm{\vx_1 - \vx_2}^2$，从而使模型呈现多项式形式。这一简化使得梯度与海森矩阵的表达式更加简洁：
+\[
+  \pdv{P_e}{\vx_1}(x) = -\pdv{P_e}{\vx_2}(x) = 2 k \left(\frac{\norm{\vx_1 - \vx_2}^2}{l^2} - 1\right)(\vx_1 - \vx_2),
+\]
+\[
+  \begin{aligned}
+    \ppdv{P_e}{\vx_1}(x) &= \ppdv{P_e}{\vx_2}(x) = -\frac{\partial^2 P_e}{\partial \vx_1 \partial \vx_2}(x) = -\frac{\partial^2 P_e}{\partial \vx_2 \partial \vx_1}(x) \\
+    &= \frac{4k}{l^2}(\vx_1 - \vx_2)(\vx_1 - \vx_2)\T + 2k\left(\frac{\norm{\vx_1 - \vx_2}^2}{l^2} - 1\right)\mI \\
+    &= \frac{2k}{l^2}\Bigl(2(\vx_1 - \vx_2)(\vx_1 - \vx_2)\T + (\norm{\vx_1 - \vx_2}^2 - l^2)\mI\Bigr).
+  \end{aligned}
+\]
+
+系统的总势能 $P(x)$ 由所有边的势能根据\cref{eq:lec4:mass_sprint_E} 求和得到：
+\[
+  P(x) = \sum_e P_e(x),
+\]
+其中求和遍及网格中的所有边。
+
+\begin{lstlisting}[language=Python,caption={质点-弹簧势能实现（\texttt{MassSpringEnergy.py}）},label={imp:lec4:mass_spring_energy}]
+import numpy as np
+import utils
+
+def val(x, e, l2, k):
+    sum = 0.0
+    for i in range(0, len(e)):
+        diff = x[e[i][0]] - x[e[i][1]]
+        sum += l2[i] * 0.5 * k[i] * (diff.dot(diff) / l2[i] - 1) ** 2
+    return sum
+
+def grad(x, e, l2, k):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(e)):
+        diff = x[e[i][0]] - x[e[i][1]]
+        g_diff = 2 * k[i] * (diff.dot(diff) / l2[i] - 1) * diff
+        g[e[i][0]] += g_diff
+        g[e[i][1]] -= g_diff
+    return g
+
+def hess(x, e, l2, k):
+    IJV = [[0] * (len(e) * 16), [0] * (len(e) * 16), np.array([0.0] * (len(e) * 16))]
+    for i in range(0, len(e)):
+        diff = x[e[i][0]] - x[e[i][1]]
+        H_diff = 2 * k[i] / l2[i] * (2 * np.outer(diff, diff) + (diff.dot(diff) - l2[i]) * np.identity(2))
+        H_local = utils.make_PSD(np.block([[H_diff, -H_diff], [-H_diff, H_diff]]))
+        # add to global matrix
+        for nI in range(0, 2):
+            for nJ in range(0, 2):
+                indStart = i * 16 + (nI * 2 + nJ) * 4
+                for r in range(0, 2):
+                    for c in range(0, 2):
+                        IJV[0][indStart + r * 2 + c] = e[i][nI] * 2 + r
+                        IJV[1][indStart + r * 2 + c] = e[i][nJ] * 2 + c
+                        IJV[2][indStart + r * 2 + c] = H_local[nI * 2 + r, nJ * 2 + c]
+    return IJV
+\end{lstlisting}
+
+在处理质点-弹簧能量的海森矩阵时，一个关键问题是其非对称正定（非 SPD）性质。为此，我们对每条边对应的局部海森矩阵在装配到全局矩阵之前进行修正：将其所有负特征值置零，从而确保装配后的全局海森矩阵满足所需的 SPD 性质。这一修正对牛顿法至关重要。
+
+\begin{lstlisting}[language=Python,caption={半正定投影（\texttt{utils.py}）},label={imp:lec4:utils}]
+import numpy as np
+import numpy.linalg as LA
+
+def make_PSD(hess):
+    [lam, V] = LA.eigh(hess)    # Eigen decomposition on symmetric matrix
+    # set all negative Eigenvalues to 0
+    for i in range(0, len(lam)):
+        lam[i] = max(0, lam[i])
+    return np.matmul(np.matmul(V, np.diag(lam)), np.transpose(V))
+\end{lstlisting}
+
+\section{优化时间积分器}
+\label{sec:ch04-opt-time-integrator}
+
+在具备了对任意构型计算增量势的能力之后，我们接下来实现优化时间积分器。该积分器用于极小化增量势，进而更新节点位置与速度。其实现遵循\cref{alg:lec3:PN_method_IE} 给出的流程：
+
+\begin{lstlisting}[language=Python,caption={优化时间积分器（\texttt{time\_integrator.py}）},label={imp:lec4:time_integrator}]
+import copy
+from cmath import inf
+
+import numpy as np
+import numpy.linalg as LA
+import scipy.sparse as sparse
+from scipy.sparse.linalg import spsolve
+
+import InertiaEnergy
+import MassSpringEnergy
+
+def step_forward(x, e, v, m, l2, k, h, tol):
+    x_tilde = x + v * h     # implicit Euler predictive position
+    x_n = copy.deepcopy(x)
+
+    # Newton loop
+    iter = 0
+    E_last = IP_val(x, e, x_tilde, m, l2, k, h)
+    p = search_dir(x, e, x_tilde, m, l2, k, h)
+    while LA.norm(p, inf) / h > tol:
+        print('Iteration', iter, ':')
+        print('residual =', LA.norm(p, inf) / h)
+
+        # line search
+        alpha = 1
+        while IP_val(x + alpha * p, e, x_tilde, m, l2, k, h) > E_last:
+            alpha /= 2
+        print('step size =', alpha)
+
+        x += alpha * p
+        E_last = IP_val(x, e, x_tilde, m, l2, k, h)
+        p = search_dir(x, e, x_tilde, m, l2, k, h)
+        iter += 1
+
+    v = (x - x_n) / h   # implicit Euler velocity update
+    return [x, v]
+
+def IP_val(x, e, x_tilde, m, l2, k, h):
+    return InertiaEnergy.val(x, x_tilde, m) + h * h * MassSpringEnergy.val(x, e, l2, k)     # implicit Euler
+
+def IP_grad(x, e, x_tilde, m, l2, k, h):
+    return InertiaEnergy.grad(x, x_tilde, m) + h * h * MassSpringEnergy.grad(x, e, l2, k)   # implicit Euler
+
+def IP_hess(x, e, x_tilde, m, l2, k, h):
+    IJV_In = InertiaEnergy.hess(x, x_tilde, m)
+    IJV_MS = MassSpringEnergy.hess(x, e, l2, k)
+    IJV_MS[2] *= h * h    # implicit Euler
+    IJV = np.append(IJV_In, IJV_MS, axis=1)
+    H = sparse.coo_matrix((IJV[2], (IJV[0], IJV[1])), shape=(len(x) * 2, len(x) * 2)).tocsr()
+    return H
+
+def search_dir(x, e, x_tilde, m, l2, k, h):
+    projected_hess = IP_hess(x, e, x_tilde, m, l2, k, h)
+    reshaped_grad = IP_grad(x, e, x_tilde, m, l2, k, h).reshape(len(x) * 2, 1)
+    return spsolve(projected_hess, -reshaped_grad).reshape(len(x), 2)
+\end{lstlisting}
+
+其中 \texttt{step\_forward()} 本质上就是带线搜索的投影牛顿法（\cref{alg:lec3:PN_method_IE}）的直接代码翻译；为了结构清晰，我们将增量势的能量值（\texttt{IP\_val()}）、梯度（\texttt{IP\_grad()}）与海森矩阵（\texttt{IP\_hess()}）分别实现为独立函数。
+
+在计算搜索方向时，我们调用了 \href{https://scipy.org/}{SciPy} 库中的稀疏线性求解器。值得注意的是，该求解器接收\term{压缩稀疏行}{Compressed Sparse Row, CSR}格式的矩阵。选用这一格式与求解器是出于计算效率与内存占用的考量，在处理计算仿真中常见的大规模稀疏矩阵问题时尤为有利。
+
+\section{带可视化的仿真器}
+\label{sec:ch04-sim-with-vis}
+
+备齐了二维质点-弹簧仿真器的全部核心模块后，下一步便是组装主仿真器。该仿真器将逐时间步推进仿真，并包含实时可视化功能，以便直观观察仿真行为。
+
+\begin{lstlisting}[language=Python,caption={主仿真器与可视化（\texttt{simulator.py}）},label={imp:lec4:simulator}]
+# Mass-Spring Solids Simulation
+
+import numpy as np  # numpy for linear algebra
+import pygame       # pygame for visualization
+pygame.init()
+
+import square_mesh   # square mesh
+import time_integrator
+
+# simulation setup
+side_len = 1
+rho = 1000  # density of square
+k = 1e5     # spring stiffness
+initial_stretch = 1.4
+n_seg = 4   # num of segments per side of the square
+h = 0.004   # time step size in s
+
+# initialize simulation
+[x, e] = square_mesh.generate(side_len, n_seg)  # node positions and edge node indices
+v = np.array([[0.0, 0.0]] * len(x))             # velocity
+m = [rho * side_len * side_len / ((n_seg + 1) * (n_seg + 1))] * len(x)  # calculate node mass evenly
+# rest length squared
+l2 = []
+for i in range(0, len(e)):
+    diff = x[e[i][0]] - x[e[i][1]]
+    l2.append(diff.dot(diff))
+k = [k] * len(e)    # spring stiffness
+# apply initial stretch horizontally
+for i in range(0, len(x)):
+    x[i][0] *= initial_stretch
+
+# simulation with visualization
+resolution = np.array([900, 900])
+offset = resolution / 2
+scale = 200
+def screen_projection(x):
+    return [offset[0] + scale * x[0], resolution[1] - (offset[1] + scale * x[1])]
+
+time_step = 0
+square_mesh.write_to_file(time_step, x, n_seg)
+screen = pygame.display.set_mode(resolution)
+running = True
+while running:
+    # run until the user asks to quit
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+    print('### Time step', time_step, '###')
+
+    # fill the background and draw the square
+    screen.fill((255, 255, 255))
+    for eI in e:
+        pygame.draw.aaline(screen, (0, 0, 255), screen_projection(x[eI[0]]), screen_projection(x[eI[1]]))
+    for xI in x:
+        pygame.draw.circle(screen, (0, 0, 255), screen_projection(xI), 0.1 * side_len / n_seg * scale)
+
+    pygame.display.flip()   # flip the display
+
+    # step forward simulation and wait for screen refresh
+    [x, v] = time_integrator.step_forward(x, e, v, m, l2, k, h, 1e-2)
+    time_step += 1
+    pygame.time.wait(int(h * 1000))
+    square_mesh.write_to_file(time_step, x, n_seg)
+
+pygame.quit()
+\end{lstlisting}
+
+仿真器的二维可视化采用 \href{https://www.pygame.org/}{Pygame} 库实现。仿真初始场景为一个沿水平方向被拉伸的单个正方形。仿真开始后，正方形迅速向原始水平尺寸回缩；随后在惯性作用下沿竖直方向拉伸，如此往复振荡，最终在数值阻尼作用下稳定回到其静止形状，如\cref{fig:lec4:stretched_square_sim} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.92\textwidth]{ch04/stretched_square.jpg}
+  \caption[初始拉伸正方形的仿真结果]{\textbf{初始拉伸正方形的仿真结果。}从左到右依次为初始拉伸正方形仿真的初始帧、中间帧以及最终静止帧。}
+  \label{fig:lec4:stretched_square_sim}
+\end{figure}
+
+除了存储节点位置 \texttt{x} 和边索引 \texttt{e} 外，仿真还需要为以下关键变量分配内存：
+\begin{itemize}
+  \item \textbf{节点速度}（\texttt{v}）：用于追踪每个节点随时间的运动；
+  \item \textbf{节点质量}（\texttt{m}）：通过将正方形总质量均匀分配到各个节点上计算得到。这是一种初步做法，关于有限元方法（FEM）或物质点法（MPM）中更精细的节点质量计算方法将在后续章节中探讨；
+  \item \textbf{边的静止长度平方}（\texttt{l2}）：用于计算质点-弹簧系统的弹性势能；
+  \item \textbf{弹簧刚度}（\texttt{k}）：影响弹簧动力学响应的关键参数。
+\end{itemize}
+
+为了便于在仿真器之外使用其他可视化软件分析与展示仿真结果，我们还支持将网格数据导出为 \texttt{.obj} 文件：在仿真开始时及每一帧结束后调用 \texttt{write\_to\_file()} 函数即可完成导出。
+
+\begin{lstlisting}[language=Python,caption={导出正方形网格（\texttt{square\_mesh.py}）},label={imp:lec4:square_mesh_output}]
+def write_to_file(frameNum, x, n_seg):
+    # Check if 'output' directory exists; if not, create it
+    if not os.path.exists('output'):
+        os.makedirs('output')
+
+    # create obj file
+    filename = f"output/{frameNum}.obj"
+    with open(filename, 'w') as f:
+        # write vertex coordinates
+        for row in x:
+            f.write(f"v {float(row[0]):.6f} {float(row[1]):.6f} 0.0\n")
+        # write vertex indices for each triangle
+        for i in range(0, n_seg):
+            for j in range(0, n_seg):
+                #NOTE: each cell is exported as 2 triangles for rendering
+                f.write(f"f {i * (n_seg+1) + j + 1} {(i+1) * (n_seg+1) + j + 1} {(i+1) * (n_seg+1) + j+1 + 1}\n")
+                f.write(f"f {i * (n_seg+1) + j + 1} {(i+1) * (n_seg+1) + j+1 + 1} {i * (n_seg+1) + j+1 + 1}\n")
+\end{lstlisting}
+
+所有组件就绪后，即可在终端中运行以下命令启动仿真循环，推进时间积分并实时可视化每一步的结果：
+\begin{lstlisting}[language=bash,numbers=none]
+python3 simulator.py
+\end{lstlisting}
+
+\begin{remark}[实践注意事项]
+  \label{rem:lec4:sim_remarks}
+  有了这套仿真器实现，我们可以灵活地测试优化时间积分格式的不同配置，从而更深入地理解各个核心组件的作用与影响。
+
+  举例而言，如果不将质点-弹簧海森矩阵投影为对称正定（SPD）形式，在特定条件下就会出现异常行为。例如，当使用帧率级时间步长 \texttt{h = 0.02} 且设置 \texttt{initial\_stretch = 0.5} 运行仿真时，可能会导致线搜索失败，步长被缩减至极小值，从而阻碍优化进程并使仿真无法取得有效进展。
+
+  尽管在这个简单的二维示例中线搜索看似可有可无，但在更复杂的三维弹性动力学仿真（尤其是涉及大形变的场景）中，线搜索对于保证仿真收敛是不可或缺的。
+
+  另一个值得关注的问题是传统固体仿真器中常用的终止准则。许多传统仿真器不使用动态终止准则，而是在固定迭代次数后强制终止优化过程。这种方法虽然简单，但在更具挑战性的场景下容易导致数值不稳定甚至“数值爆炸”。这再次凸显了审慎选择时间积分格式与参数对于确保仿真稳定与准确的重要性。
+\end{remark}
+
+\section{GPU 加速仿真}
+\label{sec:ch04-gpu-accel}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本节原作者：Zhaofeng Luo（卡内基梅隆大学）}}
+
+\medskip
+
+下面我们将重写二维质点-弹簧仿真器，以利用 GPU 加速计算。与直接编写 \href{https://developer.nvidia.com/cuda-toolkit}{CUDA} 代码不同，我们采用 \href{https://github.com/MuGdxy/muda}{MUDA}——一个为 GPU 加速计算提供简洁接口的轻量级库。
+
+GPU 加速版仿真器的整体架构与 Python 版本相似，所有函数名与变量名均与 NumPy 版本保持一致。但由于 GPU 硬件架构与编程模型的差异，具体实现细节有所不同。在深入细节之前，可以先通过\cref{fig:lec4:cpu_vs_gpu} 直观感受 GPU 带来的加速效果（在线原书页面中提供了动态对比图）。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.42\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ch04/cpu_gif.png}
+    \caption{NumPy（CPU）}
+  \end{subfigure}
+  \hspace{0.06\textwidth}
+  \begin{subfigure}[b]{0.42\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{ch04/gpu_gif.png}
+    \caption{MUDA（GPU）}
+  \end{subfigure}
+  \caption[NumPy CPU 与 MUDA GPU 版本仿真对比]{\textbf{NumPy CPU 与 MUDA GPU 版本仿真对比。}左图为 NumPy CPU 版本，右图为 MUDA GPU 版本（静态截取自原书动态对比图）。}
+  \label{fig:lec4:cpu_vs_gpu}
+\end{figure}
+
+\subsection{GPU 编程的关键考量}
+\label{subsec:ch04-gpu-considerations}
+
+为了最大化 GPU 的资源利用率，有两个重要方面需要重点考虑：
+\begin{itemize}
+  \item \textbf{最小化数据传输}：在大多数现代架构中，CPU 与 GPU 拥有各自独立的内存空间，两者之间的数据传输开销较高。因此，必须尽量减少 CPU 与 GPU 之间的数据拷贝。
+  \item \textbf{充分挖掘并行性}：GPU 擅长大规模并行计算，但必须小心避免多个线程同时访问同一内存地址时引发的读写冲突（数据竞争）。
+\end{itemize}
+
+\subsection{最小化数据传输}
+\label{subsec:ch04-gpu-data-transfer}
+
+为了减少 CPU 与 GPU 之间的数据传输，我们将主要的能量值及其导数直接存储在 GPU 显存中，计算也在 GPU 上直接完成，仅将用于控制与渲染所必需的位置信息传回 CPU。更高效的实现可以直接在 GPU 上完成渲染以彻底消除这一传输，但为保持代码简洁易读，此处暂未采用该方案。
+
+为了提高代码可读性，存储在 GPU 显存中的变量均以 \texttt{device\_} 开头，存储在 CPU 内存中的变量均以 \texttt{host\_} 开头。
+
+\begin{lstlisting}[language=C++,caption={数据结构定义（\texttt{MassSpringEnergy.cu}）},label={imp:lec4:energy_definition}]
+template <typename T, int dim>
+struct MassSpringEnergy<T, dim>::Impl
+{
+    DeviceBuffer<T> device_x;
+    DeviceBuffer<T> device_l2, device_k;
+    DeviceBuffer<int> device_e;
+    int N;
+    DeviceBuffer<T> device_grad;
+    DeviceTripletMatrix<T, 1> device_hess;
+};
+\end{lstlisting}
+
+如上所示，能量值、导数以及全部必要参数都保存在 \texttt{DeviceBuffer} 对象中——这是 MUDA 库对 CUDA 设备内存的封装。这使得所有计算都可以直接在 GPU 上执行，而无需在 CPU 与 GPU 之间频繁传输数据。
+
+\subsection{牛顿法}
+\label{subsec:ch04-gpu-newton}
+
+牛顿法的迭代本身是一个串行过程，无法并行化，因此我们在 CPU 端实现这一控制逻辑：
+
+\begin{lstlisting}[language=C++,caption={牛顿法主循环（\texttt{simulator.cu}）},label={imp:lec4:gpu_time_integrator}]
+template <typename T, int dim>
+void MassSpringSimulator<T, dim>::Impl::step_forward()
+{
+    update_x_tilde(add_vector<T>(device_x, device_v, 1, h));
+    DeviceBuffer<T> device_x_n = device_x; // Copy current positions to device_x_n
+    int iter = 0;
+    T E_last = IP_val();
+    DeviceBuffer<T> device_p = search_direction();
+    T residual = max_vector(device_p) / h;
+    while (residual > tol)
+    {
+        std::cout << "Iteration " << iter << " residual " << residual << "E_last" << E_last << "\n";
+        // Line search
+        T alpha = 1;
+        DeviceBuffer<T> device_x0 = device_x;
+        update_x(add_vector<T>(device_x0, device_p, 1.0, alpha));
+        while (IP_val() > E_last)
+        {
+            alpha /= 2;
+            update_x(add_vector<T>(device_x0, device_p, 1.0, alpha));
+        }
+        std::cout << "step size = " << alpha << "\n";
+        E_last = IP_val();
+        device_p = search_direction();
+        residual = max_vector(device_p) / h;
+        iter += 1;
+    }
+    update_v(add_vector<T>(device_x, device_x_n, 1 / h, -1 / h));
+}
+\end{lstlisting}
+
+函数 \texttt{step\_forward} 实现了带线搜索的投影牛顿法：在 CPU 端控制迭代流程，同时将实际数值计算交由 GPU 执行。此处所有以 \texttt{device\_} 开头的变量都是位于 GPU 上的 \texttt{DeviceBuffer} 对象。若在调试时需要打印 \texttt{DeviceBuffer} 中的数值，常见做法是将数据传输回 CPU，或调用 \texttt{uti.cu} 中实现的 \texttt{display\_vec} 函数（该函数在 GPU 上并行调用 \texttt{printf}）。
+
+函数 \texttt{update\_x} 负责将更新后的节点位置同步至各个能量类，并将更新后的位置传回 CPU 以供渲染：
+
+\begin{lstlisting}[language=C++,caption={更新节点位置（\texttt{simulator.cu}）},label={imp:lec4:gpu_update_x}]
+template <typename T, int dim>
+void MassSpringSimulator<T, dim>::Impl::update_x(const DeviceBuffer<T> &new_x)
+{
+    inertialenergy.update_x(new_x);
+    massspringenergy.update_x(new_x);
+    device_x = new_x;
+}
+\end{lstlisting}
+
+由于各个能量类内部已经更新了节点位置，\texttt{IP\_val} 函数无需再传递任何参数，从而避免了不必要的数据传输。它只需依次调用各能量类的 \texttt{val} 函数并将结果相加即可：
+
+\begin{lstlisting}[language=C++,caption={计算增量势能量值（\texttt{simulator.cu}）},label={imp:lec4:gpu_ip_val}]
+template <typename T, int dim>
+T MassSpringSimulator<T, dim>::Impl::IP_val()
+{
+    return inertialenergy.val() + massspringenergy.val() * h * h;
+}
+\end{lstlisting}
+
+类似地，\texttt{IP\_grad} 与 \texttt{IP\_hess} 函数的实现如下：
+
+\begin{lstlisting}[language=C++,caption={计算增量势梯度与海森矩阵（\texttt{simulator.cu}）},label={imp:lec4:gpu_ip_grad_hess}]
+template <typename T, int dim>
+DeviceBuffer<T> MassSpringSimulator<T, dim>::Impl::IP_grad()
+{
+    return add_vector<T>(inertialenergy.grad(), massspringenergy.grad(), 1.0, h * h);
+}
+
+template <typename T, int dim>
+DeviceTripletMatrix<T, 1> MassSpringSimulator<T, dim>::Impl::IP_hess()
+{
+    DeviceTripletMatrix<T, 1> inertial_hess = inertialenergy.hess();
+    DeviceTripletMatrix<T, 1> massspring_hess = massspringenergy.hess();
+    DeviceTripletMatrix<T, 1> hess = add_triplet<T>(inertial_hess, massspring_hess, 1.0, h * h);
+    return hess;
+}
+\end{lstlisting}
+
+可以看到，它们借助实现在 \texttt{uti.cu} 中的 GPU 并行运算（\texttt{add\_vector} 与 \texttt{add\_triplet}）来完成梯度与海森矩阵的求和。
+
+\subsection{并行计算}
+\label{subsec:ch04-gpu-parallel}
+
+在我们的实现中，并行计算主要用于能量及其导数的求值，以及向量的加减运算。下面以 \texttt{MassSpringEnergy} 的计算为例加以说明。
+
+\subsubsection{能量计算}
+
+\begin{lstlisting}[language=C++,caption={GPU 并行计算弹簧势能（\texttt{MassSpringEnergy.cu}）},label={imp:lec4:MassSpringEnergyVal}]
+template <typename T, int dim>
+T MassSpringEnergy<T, dim>::val()
+{
+    auto &device_x = pimpl_->device_x;
+    auto &device_e = pimpl_->device_e;
+    auto &device_l2 = pimpl_->device_l2;
+    auto &device_k = pimpl_->device_k;
+    int N = device_e.size() / 2;
+    DeviceBuffer<T> device_val(N);
+    ParallelFor(256).apply(N, [device_val = device_val.viewer(), device_x = device_x.cviewer(), device_e = device_e.cviewer(), device_l2 = device_l2.cviewer(), device_k = device_k.cviewer()] __device__(int i) mutable
+    {
+        int idx1 = device_e(2 * i); // First node index
+        int idx2 = device_e(2 * i + 1); // Second node index
+        T diff = 0;
+        for (int d = 0; d < dim; d++) {
+            T diffi = device_x(dim * idx1 + d) - device_x(dim * idx2 + d);
+            diff += diffi * diffi;
+        }
+        device_val(i) = 0.5 * device_l2(i) * device_k(i) * (diff / device_l2(i) - 1) * (diff / device_l2(i) - 1);
+    }).wait();
+
+    return devicesum(device_val);
+} // Calculate the energy
+\end{lstlisting}
+
+\texttt{ParallelFor} 函数将计算任务分发到多个 GPU 线程上执行，lambda 表达式捕获的视图（viewer）变量使每个线程能够安全地访问所需数据结构。
+
+\subsubsection{梯度计算}
+
+\begin{lstlisting}[language=C++,caption={GPU 并行计算弹簧梯度（\texttt{MassSpringEnergy.cu}）},label={imp:lec4:MassSpringEnergyGrad}]
+template <typename T, int dim>
+const DeviceBuffer<T> &MassSpringEnergy<T, dim>::grad()
+{
+    auto &device_x = pimpl_->device_x;
+    auto &device_e = pimpl_->device_e;
+    auto &device_l2 = pimpl_->device_l2;
+    auto &device_k = pimpl_->device_k;
+    auto N = pimpl_->device_e.size() / 2;
+    auto &device_grad = pimpl_->device_grad;
+    device_grad.fill(0);
+    ParallelFor(256).apply(N, [device_x = device_x.cviewer(), device_e = device_e.cviewer(), device_l2 = device_l2.cviewer(), device_k = device_k.cviewer(), device_grad = device_grad.viewer()] __device__(int i) mutable
+    {
+        int idx1 = device_e(2 * i); // First node index
+        int idx2 = device_e(2 * i + 1); // Second node index
+        T diff = 0;
+        T diffi[dim];
+        for (int d = 0; d < dim; d++) {
+            diffi[d] = device_x(dim * idx1 + d) - device_x(dim * idx2 + d);
+            diff += diffi[d] * diffi[d];
+        }
+        T factor = 2 * device_k(i) * (diff / device_l2(i) - 1);
+        for (int d = 0; d < dim; d++) {
+            atomicAdd(&device_grad(dim * idx1 + d), factor * diffi[d]);
+            atomicAdd(&device_grad(dim * idx2 + d), -factor * diffi[d]);
+        }
+    }).wait();
+    // display_vec(device_grad);
+    return device_grad;
+}
+\end{lstlisting}
+
+在梯度计算中，\texttt{atomicAdd} 函数至关重要：由于多条不同的边可能同时累加同一个节点的梯度，原子加操作能够保证对共享数据的并发更新安全无误，从而避免\term{竞争条件}{race condition}。
+
+\subsubsection{海森矩阵计算}
+
+我们使用稀疏矩阵数据结构来存储海森矩阵，并将计算并行化到多个线程上，使每个线程更新海森矩阵中的特定元素。稀疏矩阵的实际大小在仿真启动时即已确定，仅为其非零元素分配刚好足够的内存。此处的主要考量是在仿真过程中为每个元素计算出正确的写入索引：
+
+\begin{lstlisting}[language=C++,caption={GPU 并行计算弹簧海森矩阵（\texttt{MassSpringEnergy.cu}）},label={imp:lec4:MassSpringEnergyHess}]
+template <typename T, int dim>
+const DeviceTripletMatrix<T, 1> &MassSpringEnergy<T, dim>::hess()
+{
+    auto &device_x = pimpl_->device_x;
+    auto &device_e = pimpl_->device_e;
+    auto &device_l2 = pimpl_->device_l2;
+    auto &device_k = pimpl_->device_k;
+    auto N = device_e.size() / 2;
+    auto &device_hess = pimpl_->device_hess;
+    auto device_hess_row_idx = device_hess.row_indices();
+    auto device_hess_col_idx = device_hess.col_indices();
+    auto device_hess_val = device_hess.values();
+    device_hess_val.fill(0);
+    ParallelFor(256).apply(N, [device_x = device_x.cviewer(), device_e = device_e.cviewer(), device_l2 = device_l2.cviewer(), device_k = device_k.cviewer(), device_hess_val = device_hess_val.viewer(), device_hess_row_idx = device_hess_row_idx.viewer(), device_hess_col_idx = device_hess_col_idx.viewer(), N] __device__(int i) mutable
+    {
+        int idx[2] = {device_e(2 * i), device_e(2 * i + 1)}; // First node index
+        T diff = 0;
+        T diffi[dim];
+        for (int d = 0; d < dim; d++)
+        {
+            diffi[d] = device_x(dim * idx[0] + d) - device_x(dim * idx[1] + d);
+            diff += diffi[d] * diffi[d];
+        }
+        Eigen::Matrix<T, dim, 1> diff_vec(diffi);
+        Eigen::Matrix<T, dim, dim> diff_outer = diff_vec * diff_vec.transpose();
+        T scalar = 2 * device_k(i) / device_l2(i);
+        Eigen::Matrix<T, dim, dim> H_diff = scalar * (2 * diff_outer + (diff_vec.dot(diff_vec) - device_l2(i)) * Eigen::Matrix<T, dim, dim>::Identity());
+        Eigen::Matrix<T, dim * 2, dim * 2> H_block, H_local;
+        H_block << H_diff, -H_diff,
+            -H_diff, H_diff;
+        make_PSD(H_block, H_local);
+        // add to global matrix
+        for (int ni = 0; ni < 2; ni++)
+            for (int nj = 0; nj < 2; nj++)
+            {
+                int indStart = i * 4 * dim * dim + (ni * 2 + nj) * dim * dim;
+                for (int d1 = 0; d1 < dim; d1++)
+                    for (int d2 = 0; d2 < dim; d2++) {
+                        device_hess_row_idx(indStart + d1 * dim + d2) = idx[ni] * dim + d1;
+                        device_hess_col_idx(indStart + d1 * dim + d2) = idx[nj] * dim + d2;
+                        device_hess_val(indStart + d1 * dim + d2) = H_local(ni * dim + d1, nj * dim + d2);
+                    }
+            }
+    }).wait();
+    return device_hess;
+} // Calculate the Hessian of the energy
+\end{lstlisting}
+
+\section{小结}
+\label{sec:ch04-summary}
+
+至此，我们成功演示了一个基础二维质点-弹簧仿真器的完整实现，涵盖了以下关键组成部分：
+\begin{itemize}
+  \item \textbf{网格生成}：包括节点及其连接单元的构建；在实际应用中，仿真器通常直接从已有文件导入网格。
+  \item \textbf{增量势能量求值}：包括势能值、梯度以及经过对称正定（SPD）投影的海森矩阵的计算。
+  \item \textbf{优化时间积分器}：包括用于求解搜索方向的稀疏线性方程组求解、保证全局收敛的线搜索技术，以及节点位置与速度的更新规则。
+  \item \textbf{仿真器结构}：涵盖场景搭建、变量初始化以及仿真主循环的执行（注：可视化部分可以与仿真器核心解耦）。
+\end{itemize}
+
+在接下来的章节中，我们将深入探讨边界处理，包括给定运动与带摩擦的接触；这些条件将通过优化框架中的等式约束或不等式约束加以实现。相关讨论还将结合具体的案例研究，展示各类边界处理技术在计算仿真中的实际应用。
