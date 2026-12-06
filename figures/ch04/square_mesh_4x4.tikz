@@ -1,0 +1,26 @@
+\begin{tikzpicture}[
+  x=1.05cm,
+  y=1.05cm,
+  edge/.style={black!80, line width=0.65pt, line join=round},
+  diag/.style={black!45, line width=0.5pt, line join=round},
+  node dot/.style={fill=black, circle, inner sep=0pt, minimum size=4.6pt},
+]
+  % Diagonal edges
+  \foreach \i in {0,1,2,3} {
+    \foreach \j in {0,1,2,3} {
+      \draw[diag] (\i,\j) -- (\i+1,\j+1);
+      \draw[diag] (\i+1,\j) -- (\i,\j+1);
+    }
+  }
+  % Horizontal and vertical edges
+  \foreach \i in {0,1,2,3,4} {
+    \draw[edge] (\i,0) -- (\i,4);
+    \draw[edge] (0,\i) -- (4,\i);
+  }
+  % Nodes
+  \foreach \i in {0,1,2,3,4} {
+    \foreach \j in {0,1,2,3,4} {
+      \node[node dot] at (\i,\j) {};
+    }
+  }
+\end{tikzpicture}

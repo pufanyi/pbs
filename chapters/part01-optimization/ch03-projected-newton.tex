@@ -23,7 +23,7 @@
   \]
   将 $f(x)$ 与 $g(x)$ 绘制在同一张图中（\cref{fig:lec3:newton_issue_plot}），可以清楚地看到：下一次迭代将越过真实目标，落在一个距离真实解 $x = 0$ 更远的点（$x = -11.645$）上。后续迭代会进一步放大这一偏差，最终导致迭代轨迹发散。值得注意的是，本例所讨论的 $f(x) = \ln(e^{-x} + e^{x})$ 甚至是一个凸函数；当牛顿法应用于非凸的弹性势能时，问题会变得更加复杂。
   \begin{center}
-    \includegraphics[width=0.52\textwidth]{ch03/newton_issue_plot.jpg}
+    \input{figures/ch03/newton_issue_plot.tikz}
     \captionof{figure}[牛顿法发散示例]{\textbf{牛顿法发散示例。}在 $x = 2$ 处对 $\min_x E(x) = \ln(e^{-x} + e^{x})$ 执行一次牛顿迭代的结果。}
     \label{fig:lec3:newton_issue_plot}
   \end{center}

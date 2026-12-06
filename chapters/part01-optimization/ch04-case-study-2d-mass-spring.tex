@@ -49,7 +49,7 @@ def generate(side_length, n_seg):
 
 \begin{figure}[htbp]
   \centering
-  \includegraphics[width=0.35\textwidth]{ch04/square_mesh_4x4.jpg}
+  \input{figures/ch04/square_mesh_4x4.tikz}
   \caption[$4 \times 4$ 正方形网格]{\textbf{$4 \times 4$ 正方形网格。}调用上述正方形网格生成脚本中的 \texttt{generate(1.0, 4)} 所生成的网格。}
   \label{fig:lec4:square_mesh_4x4}
 \end{figure}
@@ -339,7 +339,7 @@ pygame.quit()
 
 \begin{figure}[htbp]
   \centering
-  \includegraphics[width=0.92\textwidth]{ch04/stretched_square.jpg}
+  \resizebox{0.96\textwidth}{!}{\input{figures/ch04/stretched_square.tikz}}
   \caption[初始拉伸正方形的仿真结果]{\textbf{初始拉伸正方形的仿真结果。}从左到右依次为初始拉伸正方形仿真的初始帧、中间帧以及最终静止帧。}
   \label{fig:lec4:stretched_square_sim}
 \end{figure}
@@ -403,18 +403,31 @@ GPU 加速版仿真器的整体架构与 Python 版本相似，所有函数名�
 
 \begin{figure}[htbp]
   \centering
-  \begin{subfigure}[b]{0.42\textwidth}
+  \begin{subfigure}[b]{0.92\textwidth}
     \centering
-    \includegraphics[width=\textwidth]{ch04/cpu_gif.png}
-    \caption{NumPy（CPU）}
+    \includegraphics[width=\textwidth]{ch04/cpu_filmstrip.png}
+    \caption{NumPy（CPU）：起始后第 $+0,\ +10,\ +22,\ +35$ 帧（完整收敛共需 313 帧）}
   \end{subfigure}
-  \hspace{0.06\textwidth}
-  \begin{subfigure}[b]{0.42\textwidth}
+
+  \vspace{0.6em}
+
+  \begin{subfigure}[b]{0.92\textwidth}
     \centering
-    \includegraphics[width=\textwidth]{ch04/gpu_gif.png}
-    \caption{MUDA（GPU）}
+    \includegraphics[width=\textwidth]{ch04/gpu_filmstrip.png}
+    \caption{MUDA（GPU）：起始后第 $+0,\ +10,\ +22,\ +35$ 帧（第 36 帧已完全稳定静止）}
   \end{subfigure}
-  \caption[NumPy CPU 与 MUDA GPU 版本仿真对比]{\textbf{NumPy CPU 与 MUDA GPU 版本仿真对比。}左图为 NumPy CPU 版本，右图为 MUDA GPU 版本（静态截取自原书动态对比图）。}
+
+  \vspace{0.7em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/simulation-with-optimization/case-study-2d-mass-spring/gpu_accel.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 对比；电子版可直接\href{https://phys-sim-book.github.io/simulation-with-optimization/case-study-2d-mass-spring/gpu_accel.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[NumPy CPU 与 MUDA GPU 版本仿真速度对比]{\textbf{NumPy CPU 与 MUDA GPU 版本仿真速度对比。}两行分别截取自原书动图在相同播放偏移帧（$+0,\ +10,\ +22,\ +35$）处的画面：在第 $+35$ 帧时，MUDA GPU 版本已收敛至静止形状，而 NumPy CPU 版本仍处于首次回弹振荡阶段。}
   \label{fig:lec4:cpu_vs_gpu}
 \end{figure}
 
