@@ -1,0 +1,233 @@
+\chapter{滤波线搜索*}
+\label{ch:filter-line-search}
+
+增量势接触（IPC）方法通过建立接触排斥力与几何距离之间的本构势能关系，将不等式约束接触问题转化为无约束优化问题。当时间步长足够小时，在基于优化的时间积分框架内，仅凭障碍势能即可实现稳健且无穿透的固体仿真。
+
+然而，当采用较大的时间步长时，增量势在空间中可能出现多个局部极小点（分别位于障碍物的不同侧）；过大的牛顿搜索步可能会直接跨过障碍物的排斥层，引发隧穿问题。为了彻底消除这一隐患，本章引入结合\term{连续碰撞检测}{Continuous Collision Detection, CCD}的\term{滤波线搜索}{filter line search}策略，在优化轨迹的每一步中动态限制步长以阻止穿透。本章最后将通过一个弹性正方形自由下落撞击地面的案例研究，演示 IPC 障碍势能、CCD 与滤波线搜索协同工作的完整实现。
+
+\section{隧穿问题}
+\label{sec:ch08-tunneling}
+
+\begin{example}[隧穿现象]
+  \label{exp:lec8:tunneling}
+  考虑一个直观的简化示例：在无重力等外力的环境中，一个质量为 $m$ 的自由质点（无弹性内力）初始位于 $\vx_0 = (0, 0)$，以初速度 $\vv_0 = (1, 0)\,\mathrm{m/s}$ 朝中心位于 $(0.005, 0)\,\mathrm{m}$ 的固定正方形障碍物运动。第一个时间步的增量势极小化问题为：
+  \begin{equation}
+    \label{eq:lec8:ip_particle_hit_square}
+    \min_{\vx} \left( \frac{m}{2}\norm{\vx - (\vx_0 + h \vv_0)}^2 + h^2 P_b(\vx) \right).
+  \end{equation}
+  由于距离阈值 $\hat{d}$ 通常设得很小（例如本例中取 $10^{-4}\,\mathrm{m}$），质点在初始位置 $\vx_0$ 处尚未进入障碍物的接触激活层，此时障碍势能 $P_b(\vx_0) = 0$。这使得\cref{eq:lec8:ip_particle_hit_square} 在 $\vx_0$ 局部退化为纯二次惯性目标，前文介绍的投影牛顿法（\cref{alg:lec3:PN_method_IE}）在第一次迭代中给出的搜索方向直接为：
+  \[
+    \vp = h \vv_0.
+  \]
+  若取时间步长 $h = 0.01\,\mathrm{s}$（如\cref{fig:lec8:filter_ls} 所示），试探点 $\vx_0 + h \vv_0 = (0.01, 0)\,\mathrm{m}$ 已经完全跨过障碍物落到右侧，该点处同样有 $P_b = 0$，目标函数直接达到全局最小值 $0$，回溯线搜索立即接受步长 $\alpha = 1$，质点便毫无阻碍地隧穿了障碍物！这显然违背了质点应当撞击障碍物并停下或反弹的真实物理规律。
+\end{example}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch08/filter_ls.tikz}}
+  \caption[隧穿问题与滤波线搜索示意]{\textbf{隧穿问题与滤波线搜索示意。}采用前文未加步长滤波的投影牛顿法时，质点可能直接跨过障碍物发生隧穿伪影（中）；引入滤波线搜索方案后，即可获得停在障碍物前方的物理合理解（右）。图中蓝色箭头表示优化迭代路径。}
+  \label{fig:lec8:filter_ls}
+\end{figure}
+
+从\cref{exp:lec8:tunneling} 可以清楚地看到：仅要求最终收敛解处的有符号距离非负是远远不够的，在大时间步长、高速碰撞或薄板/细杆障碍物场景下极易失效。
+
+IPC 方法解决这一问题的核心原则是：不仅要求离散时刻终点无穿透，还要求固体在\textbf{整个运动轨迹}上的距离始终严格大于零。但在离散时间积分中，“运动轨迹”究竟应当如何定义？下面我们将详细探讨这一问题。
+
+\section{无穿透轨迹}
+\label{sec:ch08-penetration-free-traj}
+
+连接 $t^n$ 时刻构型 $\xn$ 与 $t^{n+1}$ 时刻构型 $\xnp$ 最直接的轨迹定义，是高维构型空间中连接这两点的直线段。然而，如果在连接 $\xn$ 与 $\xnp$ 的单条直线段上强加有符号距离非负约束，虽然能够避免\cref{exp:lec8:tunneling} 中的直接隧穿，却可能人为篡改原极小化问题（\cref{eq:lec7:constrained_IP}）的局部最优解，从而产生非物理的偏转伪影（见\cref{fig:lec8:altered_min}）：一旦质点在步初与预测极小点连线受阻，连接起点与终点的直线段约束会迫使极小点沿着视线切线偏滑到侧方。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.90\textwidth}{!}{\input{figures/ch08/altered_min.tikz}}
+  \caption[在起点与终点连线上直接施加无穿透约束导致的非物理极小点]{\textbf{在起点与终点连线上直接施加无穿透约束导致的非物理极小点。}在隧穿示例场景中，若直接用连接 $\xn$ 与 $\xnp$ 的单条直线段近似运动轨迹并在其上要求有符号距离非负，会将原本应正面受阻的解偏移为绕向障碍物下边缘切线方向的非物理极小点。}
+  \label{fig:lec8:altered_min}
+\end{figure}
+
+从连续时间演化角度看，$\xn$ 与 $\xnp$ 之间更严格的运动轨迹可定义为以子步长 $h \in [0, t^{n+1} - t^n]$ 为参数的解曲线：
+\[
+  \left\{ \argmin_{x} \left( \frac{1}{2}\norm{x - (\xn + h \veln)}_M^2 + h^2 \sum P(x) \right) \;\middle|\; h \in [0, t^{n+1} - t^n] \right\}.
+\]
+但要精确求值这条连续参数轨迹上的构型，需要额外求解一系列连续变化的子优化问题，这会使时间积分变得异常繁琐昂贵。
+
+为此，IPC 采取了一种巧妙而高效的折中方案：\textbf{直接用优化迭代路径作为物理运动轨迹的分段线性近似}。具体而言，在从 $\xn$ 求解 $\xnp$ 的第 $n$ 个时间步中，设优化共经历了 $l$ 次迭代，每次线搜索后得到迭代点 $x^i$（其中 $x^0 = \xn$，$x^l = \xnp$），则优化路径就是高维空间中的折线：
+\[
+  \bigl\{ (1 - \beta) x^i + \beta x^{i+1} \mid \beta \in [0, 1],\ i = 0, 1, 2, \dots, l - 1 \bigr\}.
+\]
+于是，第 $n$ 个时间步的时间积分问题转化为：寻找一条优化路径 $x^0, x^1, \dots, x^l$，使得终点 $x^l$ 局部极小化障碍增广增量势（\cref{eq:lec7:barrier_IPC}），且折线上的每一段都严格无穿透：
+\[
+  d_{jk}\bigl((1 - \beta) x^i + \beta x^{i+1}\bigr) > 0 \quad \forall\ \text{节点 } j,\ \text{障碍物 } k,\ \beta \in [0, 1],\ i = 0, 1, \dots, l - 1.
+\]
+这一表述允许我们在每次优化迭代中，仅针对连接当前点 $x^i$ 与下一迭代点 $x^{i+1}$ 的单步线段施加正距离约束：它既不会改变原时间积分问题局部极小点的最优性条件，又能在迭代过程中高效执行！
+
+回顾\cref{alg:lec3:line_search}，线搜索通过 $x^{i+1} \leftarrow x^i + \alpha p$ 更新迭代点，即 $x^{i+1} - x^i = \alpha p$。因此，给定当前无穿透构型 $x^i$（满足 $d_{jk}(x^i) > 0$），为确保连接 $x^i$ 与 $x^{i+1}$ 线段上的所有中间构型均不发生穿透，只需选取步长 $\alpha$ 使得：
+\[
+  d_{jk}(x^i + \beta p) > 0 \quad \forall\ \text{节点 } j,\ \text{障碍物 } k,\ \beta \in [0, \alpha].
+\]
+由距离函数的连续性可知，充分小的正步长 $\alpha$ 必然满足上述条件。因此，我们可以在每次迭代开始线搜索前，先计算出保持全段无穿透的最大允许步长上界，并确保回溯线搜索从不超过该上界的位置起步。这一步长上界可通过\textbf{连续碰撞检测}（CCD）便捷求出。
+
+\begin{definition}[连续碰撞检测（CCD）]
+  \label{def:lec8:ccd}
+  给定固体与障碍物当前的无穿透构型 $x$（隐含满足 $d_{jk}(x) > 0$）、预期位移方向 $p$ 以及沿该方向的距离函数 $d_{jk}(x + \alpha p)$，\term{连续碰撞检测}{Continuous Collision Detection, CCD}计算临界步长 $\alpha^C_{jk}$，使得：
+  \begin{equation}
+    \label{eq:lec8:alpha_CCD}
+    d_{jk}(x + \alpha p) > 0 \quad \forall\ \alpha \in [0, \alpha^C_{jk}).
+  \end{equation}
+  记单变量函数 $d^a_{jk}(\alpha) = d_{jk}(x + \alpha p)$，则 $\alpha^C_{jk}$ 就是 $d^a_{jk}(\alpha) = 0$ 的\textbf{最小正实根}（参见\cref{fig:lec8:CCD} 的示例）；若 $d^a_{jk}(\alpha)$ 不存在正实根，则记 $\alpha^C_{jk} = \infty$。在实际计算中，可以求取 $\alpha^C_{jk}$ 的精确解析解或保守下界估计（本章稍后的案例研究将给出具体示例）。对所有节点 $j$ 与障碍物 $k$ 计算出 $\alpha^C_{jk}$ 后，即可得到当前迭代线搜索的无碰撞步长上界：
+  \[
+    \alpha^C = \min\Bigl(1,\ \min_{j,k} \alpha^C_{jk}\Bigr).
+  \]
+
+  \begin{center}
+    \input{figures/ch08/ccd.tikz}
+    \captionof{figure}[连续碰撞检测（CCD）示意]{\textbf{连续碰撞检测（CCD）示意。}位于 $(0, 0)$ 的固体质点朝固定于 $x = 0.3$ 处的竖直平面运动；在预期位移 $\vp = (0.5, 0)$ 下，CCD 给出首次接触临界步长 $\alpha^C = 0.6$。}
+    \label{fig:lec8:CCD}
+  \end{center}
+\end{definition}
+
+至此，我们便可以给出完整的\textbf{滤波回溯线搜索}算法（\cref{alg:lec8:filter_line_search}），在整个近似运动轨迹上严格保证无穿透约束，从而有效消除大步长仿真中的隧穿问题。与传统回溯线搜索相比，该方案的核心改动简洁而关键：不再固定以步长 $1$ 初始化，而是以 CCD 给出的安全上界 $\alpha^C$（在实际实现中通常再乘以略小于 $1$ 的安全系数如 $0.9$，以保证严格正距离 $d > 0$）作为回溯起始步长。
+
+\begin{algorithm}[H]
+  \caption{滤波回溯线搜索（Filter Backtracking Line Search）}
+  \label{alg:lec8:filter_line_search}
+  \KwResult{$\alpha$}
+  $\alpha \leftarrow \mathrm{CCD}(x^i, p)$\;
+  \While{$E(x^i + \alpha p) > E(x^i)$}{
+    $\alpha \leftarrow \alpha / 2$\;
+  }
+\end{algorithm}
+
+\begin{remark}[算法依赖性问题]
+  \label{rm:lec8:algorithm_dependency}
+  用优化迭代路径近似真实物理运动轨迹在理论上并非完美无缺，因为优化路径本身依赖于所选用的优化算法。若不使用投影牛顿（PN）法，而改用某种可能“绕道而行”的优化算法，迭代点仍有可能从障碍物侧方绕过并抵达另一侧的极小点，即使每一步线段都通过了 CCD 滤波，最终依然会产生等效的隧穿解（见\cref{fig:lec8:still_tunnel}）。
+
+  即便对于投影牛顿法，虽然在实践中它几乎总是生成直接且物理合理的接触轨迹，但在数学理论上也并不存在绝对不会绕过障碍物的严格证明。直观解释在于：每一次 PN 迭代的搜索方向都会显著降低增量势（IP），而“绕过接触障碍物”往往需要经历不能有效降低（甚至抬升）IP 的侧向移动，因此 PN 极难自发产生此类绕行路径。
+
+  事实上，多局部极小点问题在无接触的非线性弹性动力学仿真中同样存在：由于弹性势能本身的非凸性，增量势也可能存在多个局部最优解。在隐式时间积分中获得合理物理行为的关键，始终是\textbf{局部极小化}增量势——即从上一时刻状态 $\xn$ 出发，收敛到邻近的那个局部极小点，而非跨越势垒跳向远处的其他极小点。
+
+  \begin{center}
+    \resizebox{0.88\textwidth}{!}{\input{figures/ch08/still_tunnel.tikz}}
+    \captionof{figure}[优化路径的算法依赖性示意]{\textbf{优化路径的算法依赖性示意。}在隧穿示例的同一初始设置下，即使启用了滤波线搜索，若采用投影牛顿法以外的某种绕行优化路径，仍可能绕过障碍物收敛到右侧极小点。}
+    \label{fig:lec8:still_tunnel}
+  \end{center}
+\end{remark}
+
+\section{案例研究：正方形自由下落*}
+\label{sec:ch08-square-drop}
+
+本节通过一个完整的案例研究来演示上述方法：模拟一个弹性正方形在重力作用下自由下落并撞击固定水平地面的过程。我们在前文二维质点-弹簧模型的基础上，将地面障碍势能加入增量势，并采用滤波线搜索方案处理正方形所有节点自由度与地面之间的无穿透接触。本节完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{3\_contact} 目录；
+  \item MUDA（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/3\_contact} 目录。
+\end{itemize}
+
+当固定平面地面水平放置于高度 $y = y_0$ 处时，其有符号距离函数比一般半空间公式（\cref{eq:lec7:half_space_dist}）更加简洁（记节点坐标 $\vx = (x_x, x_y)\T$）：
+\begin{equation}
+  \label{eq:lec8:dist_ground}
+  d(\vx) = x_y - y_0, \quad
+  \grad d(\vx) =
+  \begin{bmatrix}
+    0 \\
+    1
+  \end{bmatrix}, \quad
+  \grad^2 d(\vx) = \vzero.
+\end{equation}
+将其代入\cref{eq:lec7:barrier_grad}与\cref{eq:lec7:barrier_hess}，即可十分便捷地实现水平地面障碍势能的函数值、梯度与海森矩阵计算：
+
+\begin{lstlisting}[language=Python,caption={障碍势能值、梯度与海森矩阵（\texttt{BarrierEnergy.py}）},label={imp:lec8:barrier_val_grad_hess}]
+import math
+import numpy as np
+
+dhat = 0.01
+kappa = 1e5
+
+def val(x, y_ground, contact_area):
+    sum = 0.0
+    for i in range(0, len(x)):
+        d = x[i][1] - y_ground
+        if d < dhat:
+            s = d / dhat
+            sum += contact_area[i] * dhat * kappa / 2 * (s - 1) * math.log(s)
+    return sum
+
+def grad(x, y_ground, contact_area):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(x)):
+        d = x[i][1] - y_ground
+        if d < dhat:
+            s = d / dhat
+            g[i][1] = contact_area[i] * dhat * (kappa / 2 * (math.log(s) / dhat + (s - 1) / d))
+    return g
+
+def hess(x, y_ground, contact_area):
+    IJV = [[0] * len(x), [0] * len(x), np.array([0.0] * len(x))]
+    for i in range(0, len(x)):
+        IJV[0][i] = i * 2 + 1
+        IJV[1][i] = i * 2 + 1
+        d = x[i][1] - y_ground
+        if d < dhat:
+            IJV[2][i] = contact_area[i] * dhat * kappa / (2 * d * d * dhat) * (d + dhat)
+        else:
+            IJV[2][i] = 0.0
+    return IJV
+\end{lstlisting}
+
+对于滤波线搜索中的 CCD 计算，设某节点当前迭代位置为 $\vx = (x_x, x_y)\T$，搜索方向为 $\vp = (p_x, p_y)\T$，则沿步长 $\alpha$ 的有符号距离为线性函数：
+\[
+  d(\vx + \alpha \vp) = x_y + \alpha p_y - y_0.
+\]
+由于当前迭代构型无穿透（即 $x_y > y_0$），仅当节点向下运动（$p_y < 0$）时方程才存在唯一正实根 $\alpha = (y_0 - x_y) / p_y$。遍历所有节点取该正实根的最小值（并与 $1$ 取小），即可求得\cref{eq:lec8:alpha_CCD} 所定义的无碰撞步长上界 $\alpha^C$：
+
+\begin{lstlisting}[language=Python,caption={水平地面连续碰撞检测（\texttt{BarrierEnergy.py}）},label={imp:lec8:ground_CCD}]
+def init_step_size(x, y_ground, p):
+    alpha = 1
+    for i in range(0, len(x)):
+        if p[i][1] < 0:
+            alpha = min(alpha, 0.9 * (y_ground - x[i][1]) / p[i][1])
+    return alpha
+\end{lstlisting}
+
+注意，此处我们在每个节点的碰撞根上乘以了安全缩放系数 $0.9$，以避免步进后恰好落在 $d = 0$ 的零距离表面上导致对数障碍函数 $b(0) = \infty$ 引发浮点数溢出。
+
+接着，在时间积分器中用该安全上界初始化回溯线搜索：
+
+\begin{lstlisting}[language=Python,caption={滤波线搜索实现（\texttt{time\_integrator.py}）},label={imp:lec8:filter_ls}]
+        # filter line search
+        alpha = BarrierEnergy.init_step_size(x, y_ground, p)  # avoid interpenetration and tunneling
+        while IP_val(x + alpha * p, e, x_tilde, m, l2, k, y_ground, contact_area, h) > E_last:
+            alpha /= 2
+\end{lstlisting}
+
+并在主仿真器中为各个节点计算接触面积权重：
+
+\begin{lstlisting}[language=Python,caption={节点接触面积权重（\texttt{simulator.py}）},label={imp:lec8:contact_area}]
+contact_area = [side_len / n_seg] * len(x)     # perimeter split to each node
+\end{lstlisting}
+
+将 \texttt{contact\_area} 与地面高度 \texttt{y\_ground = -1} 传入时间积分器，取弹簧刚度 \texttt{k = 2e4} 与时间步长 \texttt{h = 0.01}，即可模拟出正方形自由下落撞击地面、压缩回弹并最终静止在地面上的完整过程，如\cref{fig:lec8:square_drop} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch08/square_drop.tikz}}
+  \caption[弹性正方形下落撞击地面的仿真结果]{\textbf{弹性正方形下落撞击地面的仿真结果。}初速度为零的质点-弹簧弹性正方形在重力作用下自由落向水平地面。从左到右依次展示了刚释放瞬间、首次接触地面、达到最大压缩形变、反弹跃起以及最终在地面上静止平衡的关键帧。}
+  \label{fig:lec8:square_drop}
+\end{figure}
+
+\begin{remark}[接触层的边界积分]
+  \label{rm:lec8:contact_layer_integration}
+  在连续介质力学中，接触力仅作用在固体的外边界面上，因此障碍势能原则上也只应在固体边界上进行积分（二维中每一条外边界边的单侧接触长度即为其边长，分摊到边界节点上即为 \texttt{side\_len / n\_seg}）。
+
+  不过，由于本案例采用的是质点-弹簧弹性模型，无法在数学上保证内部节点绝不翻转越出外边界，因此在代码中我们简单地对正方形的全部节点自由度都施加了相同的地面障碍势能。
+\end{remark}
+
+\section{小结}
+\label{sec:ch08-summary}
+
+为了消除大时间步长固体仿真中的隧穿伪影，必须在整个运动轨迹——而不仅仅是时间步终点解——上严格保证固体与障碍物之间的有符号距离为正。
+
+尽管用优化迭代折线路径近似真实运动轨迹具有一定算法依赖性，但将其与连续碰撞检测（CCD）和投影牛顿法相结合所构成的\textbf{滤波线搜索}方案，在实际仿真中能够极其稳健、高效地杜绝隧穿与穿透现象。
+
+此外需要指出，由于投影牛顿法是基于梯度与海森矩阵的二阶优化方法，为保证增量势具有连续梯度，障碍势能所复合的距离函数至少应当具备 $C^1$ 连续性。对于存储在离散网格上的有符号距离场（\cref{exp:lec7:grid_sdf}），单纯的双线性插值在网格线处梯度不连续，因而在严谨应用中需要采用更高阶的光滑插值。
+
+类似地，当处理有限元网格分段线性表面之间的自接触时，也需要对几何元素间的距离表达做恰当协调以保证光滑性，相关内容将在后续有限元部分（第~20~章）深入展开。在此之前，我们将在下一章首先探讨固体与障碍物之间的摩擦接触建模。

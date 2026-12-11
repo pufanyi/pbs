@@ -1,0 +1,61 @@
+\begin{tikzpicture}[
+  x=1cm,
+  y=1cm,
+  dimbar/.style={black, line width=0.9pt},
+  velarrow/.style={black, line width=0.95pt, -{Stealth[length=5.5pt, width=4pt]}},
+  trajarrow/.style={trajblue, line width=1.15pt, -{Stealth[length=5.5pt, width=4.2pt]}},
+]
+  \definecolor{dofgold}{RGB}{242,169,59}
+  \definecolor{trajblue}{RGB}{41,143,219}
+  \definecolor{warnred}{RGB}{204,58,28}
+
+  % Panel 1: Setup (t = t0)
+  \begin{scope}[shift={(0,0)}]
+    \node[font=\small] at (1.75,1.82) {初始设置（$t = t_0$）};
+
+    \draw[dimbar] (0,0.95) -- (3.50,0.95);
+    \draw[dimbar] (0,0.82) -- (0,1.08);
+    \draw[dimbar] (3.50,0.82) -- (3.50,1.08);
+    \node[above=2pt, font=\footnotesize] at (1.75,0.95) {$0.01\,\mathrm{m}$};
+
+    \fill[dofgold] (0,0) circle[radius=0.62];
+    \node[font=\footnotesize\bfseries] at (0,0) {自由度};
+
+    \fill[black] (1.10,-0.65) rectangle (2.40,0.65);
+    \node[text=white, align=center, font=\footnotesize\bfseries] at (1.75,0) {固定\\[-1pt]障碍物};
+
+    \draw[velarrow] (-0.65,-0.88) -- (0.68,-0.88);
+    \node[below=2pt, font=\footnotesize] at (0,-0.88) {$v = 1\,\mathrm{m/s}$};
+  \end{scope}
+
+  % Panel 2: Without filter (PN)
+  \begin{scope}[shift={(5.15,0)}]
+    \node[align=center, font=\small] at (1.75,1.88) {$t = t_0 + 0.01\,\mathrm{s}$\\[-1pt]{\footnotesize 无滤波优化路径（PN）}};
+
+    \draw[dimbar] (0,0.95) -- (3.50,0.95);
+    \draw[dimbar] (0,0.82) -- (0,1.08);
+    \draw[dimbar] (3.50,0.82) -- (3.50,1.08);
+    \node[above=2pt, font=\footnotesize] at (1.75,0.95) {$0.01\,\mathrm{m}$};
+
+    \fill[dofgold] (0,0) circle[radius=0.62];
+    \fill[dofgold] (3.50,0) circle[radius=0.62];
+    \fill[black] (1.10,-0.65) rectangle (2.40,0.65);
+
+    \draw[trajarrow] (0,0) -- (3.50,0);
+  \end{scope}
+
+  % Panel 3: With filter (PN)
+  \begin{scope}[shift={(10.45,0)}]
+    \node[align=center, font=\small] at (1.25,1.88) {$t = t_0 + 0.01\,\mathrm{s}$\\[-1pt]{\footnotesize 带滤波优化路径（PN）}};
+
+    \fill[dofgold] (0,0) circle[radius=0.62];
+    \fill[dofgold] (0.48,0) circle[radius=0.62];
+    \fill[black] (1.10,-0.65) rectangle (2.40,0.65);
+
+    \draw[trajarrow] (0,0) -- (0.20,0);
+    \draw[trajarrow] (0.18,0) -- (0.35,0);
+    \draw[trajarrow] (0.33,0) -- (0.48,0);
+  \end{scope}
+
+  \node[text=warnred, font=\small\bfseries] at (8.95,-1.35) {两个解均为增量势的局部极小点！};
+\end{tikzpicture}

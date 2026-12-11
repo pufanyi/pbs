@@ -1,0 +1,26 @@
+\begin{tikzpicture}[x=1cm, y=1cm]
+  \definecolor{ccdblue}{RGB}{24,155,242}
+  \definecolor{ccdorange}{RGB}{235,118,22}
+
+  % Top coordinate axis
+  \draw[black, line width=1.1pt, -{Stealth[length=6.5pt, width=5pt]}] (-0.55,2.05) -- (5.05,2.05)
+    node[right=3pt, font=\normalsize] {$x$};
+
+  \foreach \xp/\xlab in {0/0, 2.60/0.3, 4.33/0.5} {
+    \draw[black, line width=1.1pt] (\xp,1.88) -- (\xp,2.22);
+    \node[above=3pt, font=\small] at (\xp,2.22) {\xlab};
+  }
+
+  % Solid particle at x = 0
+  \fill[black] (0,0.65) circle[radius=0.16];
+  \node[font=\small] at (0,-0.55) {固体质点};
+
+  % Vertical planar obstacle at x = 0.3
+  \draw[black, line width=4.2pt] (2.60,-0.22) -- (2.60,1.52);
+  \node[font=\small] at (2.60,-0.55) {障碍物};
+
+  % Intended displacement p and CCD upper bound alpha^C
+  \draw[ccdblue, line width=2.2pt, -{Stealth[length=8pt, width=6pt]}] (0,0.65) -- (4.33,0.65);
+  \node[text=ccdblue, font=\small] at (3.85,1.08) {$\vp = (0.5, 0)$};
+  \node[text=ccdorange, font=\small] at (3.85,0.12) {$\alpha^C = 0.6$};
+\end{tikzpicture}
