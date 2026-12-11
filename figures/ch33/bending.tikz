@@ -1,0 +1,69 @@
+\begin{tikzpicture}[
+  x=1.05cm,
+  y=1.05cm,
+  edge/.style={black, line width=1.25pt, line join=round, line cap=round},
+  nvec/.style={nblue, line width=1.4pt, -{Stealth[length=7.5pt, width=6pt]}},
+  vtx/.style={fill=nblue, circle, inner sep=0pt, minimum size=5.4pt},
+]
+  \definecolor{nblue}{RGB}{74,160,202}
+  \definecolor{angred}{RGB}{214,56,54}
+
+  % Left: edge-aligned side view showing dihedral angle phi_0
+  \begin{scope}[shift={(0,0)}]
+    \coordinate (P12) at (0,0);
+    \coordinate (P3L) at (-1.18,-0.88);
+    \coordinate (P4L) at (2.68,-1.28);
+
+    % Angle sector between n1 (angle 143.3 deg) and n2 (angle 245.5 deg)
+    \fill[angred] (P12) -- ({0.42*cos(143.3)},{0.42*sin(143.3)})
+      arc[start angle=143.3, end angle=245.5, radius=0.42] -- cycle;
+    \node[font=\large] at (-0.64,-0.02) {$\phi_0$};
+
+    % Edges & normal vectors
+    \draw[edge] (P3L) -- (P12) -- (P4L);
+    \draw[nvec] (P12) -- ({1.25*cos(143.3)},{1.25*sin(143.3)})
+      node[above left=-1pt, text=black, font=\large] {$\vn_1$};
+    \draw[nvec] (P12) -- ({1.05*cos(245.5)},{1.05*sin(245.5)})
+      node[below=1pt, text=black, font=\large] {$\vn_2$};
+
+    % Vertices & labels
+    \node[vtx] at (P12) {};
+    \node[vtx] at (P3L) {};
+    \node[vtx] at (P4L) {};
+    \node[above right=2pt, font=\normalsize] at (0.08,0.02) {$\vp_2$};
+    \node[below right=1pt, font=\normalsize] at (-0.08,-0.14) {$\vp_1$};
+    \node[below left=1pt, font=\normalsize] at (P3L) {$\vp_3$};
+    \node[below right=1pt, font=\normalsize] at (P4L) {$\vp_4$};
+  \end{scope}
+
+  % Right: 3D perspective view of adjacent triangles (p_1, p_3, p_2) and (p_1, p_2, p_4)
+  \begin{scope}[shift={(5.55,0)}]
+    \coordinate (P3) at (-0.15,-0.85);
+    \coordinate (P2) at (0.72, 0.65);
+    \coordinate (P1) at (1.85,-0.70);
+    \coordinate (P4) at (3.65,-1.35);
+
+    % Triangle 1 (light gray) and Triangle 2 (medium gray)
+    \fill[black!8]  (P3) -- (P2) -- (P1) -- cycle;
+    \fill[black!23] (P2) -- (P1) -- (P4) -- cycle;
+    \draw[edge] (P3) -- (P2) -- (P1) -- cycle;
+    \draw[edge] (P2) -- (P4) -- (P1);
+    \draw[black, line width=1.6pt] (P2) -- (P1);
+
+    % Triangle normals
+    \draw[nvec] (0.70,-0.18) -- (-0.75, 0.36)
+      node[left=1pt, text=black, font=\large] {$\vn_1$};
+    \draw[nvec] (2.12,-0.80) -- (1.92,-1.35)
+      node[below=1pt, text=black, font=\large] {$\vn_2$};
+
+    % Vertices & labels
+    \node[vtx] at (P1) {};
+    \node[vtx] at (P2) {};
+    \node[vtx] at (P3) {};
+    \node[vtx] at (P4) {};
+    \node[below left=0pt, font=\normalsize] at (1.98,-0.74) {$\vp_1$};
+    \node[above=2pt, font=\normalsize] at (P2) {$\vp_2$};
+    \node[below left=1pt, font=\normalsize] at (P3) {$\vp_3$};
+    \node[below right=1pt, font=\normalsize] at (P4) {$\vp_4$};
+  \end{scope}
+\end{tikzpicture}

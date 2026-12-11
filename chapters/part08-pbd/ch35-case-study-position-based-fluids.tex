@@ -1,0 +1,424 @@
+\chapter{案例研究：基于位置的流体仿真*}
+\label{ch:case-study-position-based-fluids}
+
+基于位置的动力学（PBD）框架可以从固体优雅地推广至不可压缩流体的仿真。由此得到的方法称为\term{基于位置的流体}{Position-Based Fluids, PBF}~\cite{macklin2013position}，它用一组几何约束替代了传统\term{光滑粒子流体动力学}{Smoothed Particle Hydrodynamics, SPH}~\cite{koschier2020smoothed}中复杂的压力求解过程。该方法继承了 PBD 的稳定性与高效性，允许采用适合实时应用的大时间步长，同时能够有效地施加刻画不可压缩流动的恒定密度条件。
+
+在\cref{ch:position-based-dynamics} 建立的 PBD 理论框架以及下文的密度与表面约束理论基础之上，本案例研究将展示如何实现一个完整的 PBF 仿真系统。与前文讨论的其他 PBD 应用领域（布料与体网格）相比，流体在通过密度约束维持不可压缩性方面面临着独特的挑战。
+
+核心算法实现了三阶段密度约束求解器：计算拉格朗日乘子 $\lambda_i$、利用对称约束公式计算位置修正量，以及在抑制拉伸不稳定性的同时应用位置修正。
+
+此外，该仿真系统还引入了 \term{XSPH 人工黏性}{XSPH viscosity}以产生连贯的液态运动，并采用\term{涡度约束}{vorticity confinement}重新注入在迭代约束求解过程中耗散的旋转能量。场景中的动态边壁提供了挤压工况，用以展示该方法处理复杂边界交互的能力。
+
+在具体实现上，我们采用 \href{https://docs.taichi-lang.org/}{Taichi} 作为编程框架；它提供了高效的 GPU 并行能力，这对于结合\term{空间哈希}{spatial hashing}的高性能粒子仿真至关重要。
+
+本章对应的完整可执行代码位于以下仓库目录中：
+\begin{itemize}
+  \item Python（Taichi）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{14\_pbf} 目录。
+\end{itemize}
+
+\section{基于位置的流体中的密度约束}
+\label{sec:ch35-density-constraints}
+
+\subsection{逐粒子密度约束}
+\label{subsec:ch35-per-particle-density}
+
+PBF 的基本原理是确保每个流体粒子周围的密度保持恒定。给定粒子位置处的局部密度通过对邻近粒子执行基于核函数的加权求和来估计。
+
+位于位置 $\vp_i$ 处的粒子 $i$ 的密度 $\rho_i$ 估计为：
+\begin{equation}
+  \label{eq:pbf:sph_density}
+  \rho_i = \sum_{j} m_j W(\vp_i - \vp_j, h),
+\end{equation}
+其中求和遍历所有邻近粒子 $j$，$m_j$ 为粒子 $j$ 的质量，$h$ 为\term{光滑核半径}{smoothing kernel radius}，$W$ 为径向对称的\term{光滑核函数}{smoothing kernel function}。为简便起见，可以假设所有粒子具有相同的质量，并将其归入密度计算中。
+
+我们的目标是强制该估计密度 $\rho_i$ 与用户设定的\term{静止密度}{rest density} $\rho_0$ 保持一致。这一条件可表述为逐粒子的约束函数 $C_i$。
+
+\begin{definition}[PBF 密度约束]
+  \label{def:pbf:density_constraint}
+  对每个粒子 $i$，密度约束 $C_i$ 定义为当前估计密度相对于静止密度 $\rho_0$ 的归一化偏差：
+  \begin{equation}
+    \label{eq:pbf:constraint_func}
+    C_i(\vp_1, \dots, \vp_N) = \frac{\rho_i}{\rho_0} - 1.
+  \end{equation}
+  当 $C_i = 0$ 时，该约束得到满足。
+\end{definition}
+
+为了求解这一约束系统，PBF 为每个粒子计算位置修正量 $\Delta \vp_i$。遵循 PBD 的一般方法论，我们首先计算 $C_i$ 关于任意粒子 $k$ 位置的梯度：
+\begin{equation}
+  \label{eq:pbf:constraint_gradient}
+  \grad_{\vp_k} C_i = \frac{1}{\rho_0} \sum_{j} m_j \grad_{\vp_k} W(\vp_i - \vp_j, h) =
+  \begin{cases}
+    \dfrac{1}{\rho_0} \sum_{j} m_j \grad W(\vp_i - \vp_j, h), & \text{若 } k = i, \\[1.2ex]
+    -\dfrac{m_k}{\rho_0} \grad W(\vp_i - \vp_k, h), & \text{若 } k \neq i.
+  \end{cases}
+\end{equation}
+标准 PBD 求解器通过公式 $\lambda_i = -C_i / \bigl(\sum_k \norm{\grad_{\vp_k} C_i}^2\bigr)$ 为每个约束 $C_i$ 计算单个拉格朗日乘子 $\lambda_i$。随后，粒子 $i$ 的位置修正量 $\Delta \vp_i$ 由其自身约束以及其邻近粒子约束的共同作用导出。利用核函数梯度的反对称性（即 $\grad_{\vp_i} W(\vp_i - \vp_j, h) = -\grad_{\vp_j} W(\vp_i - \vp_j, h)$），可以推导出简洁而高效的粒子 $i$ 位置修正最终更新法则：
+\begin{equation}
+  \label{eq:pbf:position_correction}
+  \Delta \vp_i = \frac{1}{\rho_0} \sum_{j} (\lambda_i + \lambda_j) \grad W(\vp_i - \vp_j, h).
+\end{equation}
+在计算该梯度时，通常会改用另一种核函数——\term{Spiky 核函数}{Spiky kernel}，因为它在原点附近具有非零梯度，能够有效防止粒子聚团。
+
+\begin{remark}[稳健性与约束软化]
+  \label{rem:pbf:regularization}
+  在实际仿真中，当某个粒子的邻居数量较少时，分母 $\sum_k \norm{\grad_{\vp_k} C_i}^2$ 可能趋近于零，从而引发过大且不稳定的位置修正。为了避免这一问题，我们在分母中引入一个微小的松弛参数 $\varepsilon$ 以软化约束，该技术称为\term{约束力混合}{Constraint Force Mixing, CFM}~\cite{smith2005open}。此时拉格朗日乘子更新式变为：
+  \begin{equation}
+    \label{eq:pbf:lambda_cfm}
+    \lambda_i = -\frac{C_i(\vp_1, \dots, \vp_N)}{\sum_k \norm{\grad_{\vp_k} C_i}^2 + \varepsilon}.
+  \end{equation}
+\end{remark}
+
+\subsection{实现：核函数}
+\label{subsec:ch35-impl-kernels}
+
+PBF 的代码实现需要用到两种不同的核函数，各自承担特定的职责。
+
+\paragraph{用于密度估计的 Poly6 核函数}
+\term{Poly6 核函数}{Poly6 kernel}通过对邻近粒子进行平滑加权来估计粒子密度：
+
+\begin{lstlisting}[language=Python,caption={用于密度估计的 Poly6 核函数（\texttt{poly6\_value}）}]
+@ti.func
+def poly6_value(s, h_):
+    """Poly6 kernel for density estimation - implements Equation (eq:pbf:sph_density)"""
+    result = 0.0
+    if 0 < s and s < h_:
+        x = (h_ * h_ - s * s) / (h_ * h_ * h_)
+        result = poly6_factor * x * x * x
+    return result
+\end{lstlisting}
+
+该核函数在紧支集半径 \texttt{h} 内提供平滑的密度估计。三次衰减特性确保了远处粒子对密度计算的影响微乎其微，从而产生逼真的流体行为。
+
+\paragraph{用于位置修正的 Spiky 核函数}
+Spiky 核函数用于计算位置修正量，因为它在原点附近具有非零梯度，能够防止粒子过度聚集：
+
+\begin{lstlisting}[language=Python,caption={用于位置修正的 Spiky 核函数梯度（\texttt{spiky\_gradient}）}]
+@ti.func
+def spiky_gradient(r, h_):
+    """Spiky kernel gradient for position corrections - used in Equation (eq:pbf:position_correction)"""
+    result = ti.Vector([0.0, 0.0, 0.0])
+    r_len = r.norm()
+    if 0 < r_len and r_len < h_:
+        x = (h_ - r_len) / (h_ * h_ * h_)
+        g_factor = spiky_grad_factor * x * x
+        result = r * g_factor / r_len
+    return result
+\end{lstlisting}
+
+Spiky 核函数随距离线性递减的基底构造使其梯度在粒子彼此靠近时提供强大的排斥作用，这对于维持合理的粒子间距并消除聚团伪影至关重要。
+
+\subsection{实现：密度约束求解器}
+\label{subsec:ch35-impl-density-solver}
+
+密度约束求解器完整实现了前文理论部分所述的三阶段 PBD 算法。
+
+\paragraph{阶段 1：计算拉格朗日乘子}
+
+\begin{lstlisting}[language=Python,caption={密度约束求解阶段 1：计算拉格朗日乘子（\texttt{solve\_density\_constraints}）}]
+@ti.kernel
+def solve_density_constraints():
+    # Phase 1: Compute Lagrange multipliers lambda_i for each particle
+    for p_i in positions:
+        pos_i = positions[p_i]
+        grad_i, sum_gradient_sqr, density_constraint = ti.Vector([0.0, 0.0, 0.0]), 0.0, 0.0
+
+        for j in range(particle_num_neighbors[p_i]):
+            p_j = particle_neighbors[p_i, j]
+            pos_ji = pos_i - positions[p_j]
+            grad_j = spiky_gradient(pos_ji, h)
+            grad_i += grad_j
+            sum_gradient_sqr += grad_j.dot(grad_j)
+            density_constraint += poly6_value(pos_ji.norm(), h)
+
+        # Implement Equation (eq:pbf:constraint_func): C_i = rho_i / rho_0 - 1
+        density_constraint = (mass * density_constraint / rho0) - 1.0
+        sum_gradient_sqr += grad_i.dot(grad_i)
+
+        # Implement Equation (eq:pbf:lambda_cfm): CFM regularization
+        denominator = (1.0 / mass) * sum_gradient_sqr + lambda_epsilon
+        lambdas[p_i] = -density_constraint / denominator if denominator > epsilon else 0.0
+\end{lstlisting}
+
+这一阶段计算每个粒子的约束违背量，并求出对应的拉格朗日乘子。其中的 CFM 正则化项能够在粒子邻居稀少时有效防止数值不稳定。
+
+\paragraph{阶段 2：计算位置修正量}
+
+\begin{lstlisting}[language=Python,caption={密度约束求解阶段 2：计算位置修正量}]
+    # Phase 2: Compute position corrections using Equation (eq:pbf:position_correction)
+    for p_i in positions:
+        pos_i = positions[p_i]
+        lambda_i = lambdas[p_i]
+        pos_delta_i = ti.Vector([0.0, 0.0, 0.0])
+
+        for j in range(particle_num_neighbors[p_i]):
+            p_j = particle_neighbors[p_i, j]
+            lambda_j = lambdas[p_j]
+            pos_ji = pos_i - positions[p_j]
+            pos_delta_i += (lambda_i + lambda_j) * spiky_gradient(pos_ji, h)
+
+        position_deltas[p_i] = pos_delta_i / rho0
+\end{lstlisting}
+
+这一阶段利用对称约束公式为每个粒子计算位置修正量，该修正量同时取决于粒子自身的约束违背量及其邻近粒子的约束违背量。
+
+\paragraph{阶段 3：应用位置修正}
+
+\begin{lstlisting}[language=Python,caption={密度约束求解阶段 3：更新粒子位置}]
+    # Phase 3: Apply position corrections
+    for i in positions:
+        positions[i] += position_deltas[i]
+\end{lstlisting}
+
+最后一个阶段将计算所得的位置修正量累加至粒子位置上，从而使密度约束得到满足。
+
+\section{拉伸不稳定性修正}
+\label{sec:ch35-tensile-instability}
+
+在基于 SPH 的流体仿真中，一个广为人知的伪影是\term{拉伸不稳定性}{tensile instability}：自由表面附近的粒子由于缺乏足够的邻居而无法达到静止密度，进而引发粒子相互吸引并结块聚团。PBF 通过引入\term{人工压力}{artificial pressure}项，为该问题提供了直接的解决方案。
+
+具体而言，我们引入人工压力项 $s_{\mathrm{corr}}$，在邻近粒子之间产生短程排斥作用。该项定义为核函数 $W$ 的函数：
+\begin{equation}
+  \label{eq:pbf:scorr}
+  s_{\mathrm{corr}} = -k \left( \frac{W(\vp_i - \vp_j, h)}{W(\Delta \vq, h)} \right)^n,
+\end{equation}
+其中 $k$ 与 $n$ 为较小的正数常量（例如 $k = 0.1,\ n = 4$），$\Delta \vq$ 表示核半径内具有固定小距离的参考向量（例如 $\norm{\Delta \vq} = 0.3h$）。该人工压力项仅用于将过近的粒子推开，并直接并入\cref{eq:pbf:position_correction} 的位置修正计算中：
+\begin{equation}
+  \label{eq:pbf:scorr_correction}
+  \Delta \vp_i = \frac{1}{\rho_0} \sum_{j} (\lambda_i + \lambda_j + s_{\mathrm{corr}}) \grad W(\vp_i - \vp_j, h).
+\end{equation}
+这一修正不仅能够有效抑制粒子聚团，还会在流体自由边界处隐式地产生类似于表面张力的视觉效果。
+
+\subsection{实现：拉伸不稳定性修正}
+\label{subsec:ch35-impl-tensile}
+
+在代码中，拉伸不稳定性修正作为一个附加的人工压力项实现，用于在近距离粒子之间产生排斥作用。
+
+\paragraph{计算人工压力项}
+
+\begin{lstlisting}[language=Python,caption={计算拉伸不稳定性人工压力项（\texttt{compute\_scorr}）}]
+@ti.func
+def compute_scorr(pos_ji):
+    """Tensile instability correction - implements Equation (eq:pbf:scorr)"""
+    x = poly6_value(pos_ji.norm(), h) / poly6_value(corr_deltaQ_coeff * h, h)
+    x = x * x; x = x * x  # pow(x, 4)
+    return -corrK * x
+\end{lstlisting}
+
+该函数根据核函数值的比值计算人工压力项 $s_{\mathrm{corr}}$。四次幂确保了仅当粒子彼此非常接近时该修正项才显著增强，从而提供有效的短程排斥。
+
+\paragraph{集成至位置修正计算}
+将人工压力项直接整合到位置修正循环中：
+
+\begin{lstlisting}[language=Python,caption={将人工压力项并入密度约束求解器}]
+# Integration into density constraint solver
+for j in range(particle_num_neighbors[p_i]):
+    p_j = particle_neighbors[p_i, j]
+    lambda_j = lambdas[p_j]
+    pos_ji = pos_i - positions[p_j]
+    scorr_ij = compute_scorr(pos_ji)  # Tensile instability correction
+    pos_delta_i += (lambda_i + lambda_j + scorr_ij) * spiky_gradient(pos_ji, h)
+\end{lstlisting}
+
+人工压力项叠加在标准约束修正量之上，在维持整体密度约束满足的同时产生短程排斥力，防止自由表面附近发生粒子聚团。
+
+\section{高级流体效应：黏性与涡度}
+\label{sec:ch35-advanced-effects}
+
+尽管 PBF 中的主要约束直接作用于位置层面，但为了刻画黏性等物理现象并补偿迭代耗散的能量，速度层面的更新仍然是必不可少的。这些更新在主 PBD 求解循环完成位置与速度更新之后，作为后处理步骤施加。
+
+\paragraph{XSPH 人工黏性}
+为了赋予流体更加连贯的液态运动并减少粒子间的无序穿插混杂，我们引入 XSPH 人工黏性，将每个粒子的速度向其邻居的平均速度方向微调：
+\begin{equation}
+  \label{eq:pbf:xsph_viscosity}
+  \vv_i^{\mathrm{new}} = \vv_i + c \sum_{j} (\vv_j - \vv_i) W(\vp_i - \vp_j, h),
+\end{equation}
+其中 $c$ 为正的黏性系数，通常取较小数值（如 $0.01$）。
+
+\paragraph{涡度约束}
+PBD 的迭代投影过程会引入数值阻尼，导致流体损失旋转能量而显得过于黏稠。为此可以使用涡度约束加以抵消：先在每个粒子处计算涡度（即速度场的旋度）$\vect{\omega}_i = \grad \times \vv_i$，再施加补偿力 $\vf_{\mathrm{vorticity}} = \varepsilon (\vect{N} \times \vect{\omega}_i)$。其中 $\vect{N} = \grad \abs{\vect{\omega}} / \norm{\grad \abs{\vect{\omega}}}$ 是涡度幅值梯度的归一化向量，指向旋转强度增大的区域。该补偿力能够重新注入小尺度的涡旋细节。
+
+\subsection{实现：高级流体效应}
+\label{subsec:ch35-impl-advanced}
+
+XSPH 人工黏性与涡度约束均在主 PBD 求解器之后作为后处理步骤实现，以增强流体的真实感。
+
+\paragraph{XSPH 人工黏性实现}
+XSPH 人工黏性通过与邻近粒子速度加权平均来平滑粒子速度场：
+
+\begin{lstlisting}[language=Python,caption={XSPH 人工黏性后处理（\texttt{apply\_xsph\_viscosity}）}]
+@ti.kernel
+def apply_xsph_viscosity():
+    """XSPH viscosity implementation - Equation (eq:pbf:xsph_viscosity)"""
+    for i in positions:
+        vel_i = velocities[i]
+        delta_v = ti.Vector([0.0, 0.0, 0.0])
+        for j in range(particle_num_neighbors[i]):
+            p_j = particle_neighbors[i, j]
+            pos_ji = positions[i] - positions[p_j]
+            vel_ij = velocities[p_j] - vel_i
+            w_ij = poly6_value(pos_ji.norm(), h)
+            delta_v += vel_ij * w_ij
+        velocity_deltas_xsph[i] = xsph_viscosity_c * delta_v
+
+    for i in positions:
+        velocities[i] += velocity_deltas_xsph[i]
+\end{lstlisting}
+
+通过减小相邻粒子之间的速度差异，该步骤能够生成更加平滑连贯的液体流动效果，有效模拟流体的黏性行为。
+
+\paragraph{涡度约束实现}
+涡度约束用于重新注入在迭代约束求解过程中损失的旋转能量：
+
+\begin{lstlisting}[language=Python,caption={计算粒子涡度场（\texttt{calculate\_vorticity}）}]
+@ti.kernel
+def calculate_vorticity():
+    """Calculate vorticity field: omega_i = nabla x v_i"""
+    for i in positions:
+        vort_i = ti.Vector([0.0, 0.0, 0.0])
+        for j in range(particle_num_neighbors[i]):
+            p_j = particle_neighbors[i, j]
+            pos_ji = positions[i] - positions[p_j]
+            vel_ij = velocities[p_j] - velocities[i]
+            vort_i += vel_ij.cross(spiky_gradient(pos_ji, h))
+        vorticity[i] = vort_i
+\end{lstlisting}
+
+首先，利用相对速度与核函数梯度的叉乘近似计算速度场的旋度，从而得到涡度场。
+
+\begin{lstlisting}[language=Python,caption={施加涡度约束补偿力（\texttt{apply\_vorticity\_confinement}）}]
+@ti.kernel
+def apply_vorticity_confinement():
+    """Apply vorticity confinement force: f_vorticity = epsilon * (N x omega_i)"""
+    for i in positions:
+        eta = ti.Vector([0.0, 0.0, 0.0])
+        vort_i_norm = vorticity[i].norm()
+        for j in range(particle_num_neighbors[i]):
+            p_j = particle_neighbors[i, j]
+            pos_ji = positions[i] - positions[p_j]
+            vort_j_norm = vorticity[p_j].norm()
+            eta += (vort_j_norm - vort_i_norm) * spiky_gradient(pos_ji, h)
+
+        eta_norm = eta.norm()
+        if eta_norm > epsilon:
+            N = eta / eta_norm
+            vorticity_force[i] = vorticity_epsilon * N.cross(vorticity[i])
+        else:
+            vorticity_force[i] = ti.Vector([0.0, 0.0, 0.0])
+
+    for i in velocities:
+        velocities[i] += vorticity_force[i] * time_delta
+\end{lstlisting}
+
+随后求出涡度幅值的空间梯度，并施加一个同时垂直于涡度向量及其梯度的补偿力，从而恢复丰富的小尺度旋转涡旋细节。
+
+\section{完整的 PBF 仿真}
+\label{sec:ch35-pbf-framework}
+
+现在我们将前面实现的密度约束、拉伸不稳定性修正以及高级流体效应组合起来，构建完整的基于位置的流体仿真系统。主仿真循环先通过多次迭代求解密度约束，再依次施加流体专属的增强步骤：
+
+\begin{lstlisting}[language=Python,caption={完整的 PBF 子步时间推进流程（\texttt{substep}）}]
+def substep():
+    """Complete PBF simulation integrating all components"""
+    if simulation_running[None]:
+        # Standard PBD pre-solve: external forces and neighbor search
+        pre_solve()
+
+        # Standard PBD constraint solving loop
+        for _ in range(pbf_num_iters):
+            solve_density_constraints()  # Density constraints with tensile instability correction
+
+        # Standard PBD post-solve: velocity updates
+        post_solve()
+
+        # Fluid-specific enhancements (beyond standard PBD)
+        calculate_vorticity()
+        apply_vorticity_confinement()
+        apply_xsph_viscosity()
+\end{lstlisting}
+
+该求解器遵循标准 PBD 流水线，并在此基础上增添了针对流体的增强模块：通过迭代求解密度约束强制不可压缩性，再借助涡度约束与 XSPH 人工黏性赋予逼真的流体动力学表现。
+
+为了模拟流体的受压工况，仿真中还包含了由运动边壁构成的动态边界条件：
+
+\begin{lstlisting}[language=Python,caption={用于挤压工况的动态边壁运动（\texttt{move\_wall}）}]
+@ti.kernel
+def move_wall():
+    """Move the wall for compression scenario"""
+    if wall_moving[None]:
+        wall_pos[None] += wall_velocity[None] * dt
+        if wall_pos[None] > wall_max_pos[None]:
+            wall_pos[None] = wall_max_pos[None]
+            wall_velocity[None] = -wall_velocity[None]
+        elif wall_pos[None] < wall_min_pos[None]:
+            wall_pos[None] = wall_min_pos[None]
+            wall_velocity[None] = -wall_velocity[None]
+\end{lstlisting}
+
+上述代码构造了一个边壁往复振荡推进的挤压场景，直观展示了 PBF 方法处理复杂动态边界交互的能力。
+
+此外，仿真利用空间哈希实现高效的邻域粒子搜索：
+
+\begin{lstlisting}[language=Python,caption={构建用于邻域搜索的空间哈希网格（\texttt{build\_hash\_grid}）}]
+@ti.kernel
+def build_hash_grid():
+    """Build spatial hash grid for neighbor finding"""
+    grid_cell_counts.fill(0)
+
+    for i in range(num_particles):
+        cell = get_grid_cell(pos[i])
+        ti.atomic_add(grid_cell_counts[cell], 1)
+
+    # Build prefix sum for cell starts
+    total_particles = 0
+    counts_np = grid_cell_counts.to_numpy()
+    starts_np = np.zeros_like(counts_np)
+    for i in range(GRID_SIZE):
+        for j in range(GRID_SIZE):
+            for k in range(GRID_SIZE):
+                starts_np[i, j, k] = total_particles
+                total_particles += counts_np[i, j, k]
+    grid_cell_starts.from_numpy(starts_np)
+\end{lstlisting}
+
+这一空间加速结构使密度约束求解过程中的邻居查找高度高效，保证仿真能够良好地扩展至大规模粒子数量。
+
+\subsection{仿真结果}
+\label{subsec:ch35-results}
+
+完整的 PBF 实现通过几何约束展现了逼真的流体动力学行为，清晰呈现出不可压缩流动、表面张力效应以及流体与动态边界之间的复杂交互（见\cref{fig:pbf:two_side_fluid,fig:pbf:one_side_fluid}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{ch35/two_side_fluid_filmstrip.png}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/position-based-simulations/case-study-position-based-fluids/pbf_framework.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/position-based-simulations/case-study-position-based-fluids/pbf_framework.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[双侧运动边壁挤压下的 PBF 流体仿真]{\textbf{双侧运动边壁挤压下的 PBF 流体仿真。}在两侧运动边界挤压下，流体展现出良好的不可压缩性与自由表面行为。}
+  \label{fig:pbf:two_side_fluid}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{ch35/one_side_fluid_filmstrip.png}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/position-based-simulations/case-study-position-based-fluids/pbf_framework.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/position-based-simulations/case-study-position-based-fluids/pbf_framework.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[单侧运动边壁推动下的 PBF 流体仿真]{\textbf{单侧运动边壁推动下的 PBF 流体仿真。}在单侧运动边界挤压下，流体呈现出清晰的不可压缩涌浪与自由表面行为。}
+  \label{fig:pbf:one_side_fluid}
+\end{figure}

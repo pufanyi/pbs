@@ -1,0 +1,366 @@
+\chapter{案例研究：基于位置的布料仿真*}
+\label{ch:case-study-cloth-simulation}
+
+在\cref{ch:position-based-dynamics} 建立的基于位置的动力学（PBD）通用理论框架基础上，本章通过一个完整的案例研究，详细演示如何从零构建一套基于位置的布料仿真系统。与 PBD 的其他典型应用领域（如流体与三维体网格）相比，布料仿真的独特之处在于需要同时借助距离约束与二面角约束，对织物的面内抗拉伸特性与面外抗弯曲褶皱行为进行协同建模。
+
+核心算法实现了两类基础几何约束：用于刻画抗拉伸性的距离约束，以及用于刻画弯曲悬垂特性的二面角约束（及其工程高效近似）。仿真器引入了带有柔度（compliance）参数的动态约束求解机制（XPBD），从而能够对织物的软硬与悬垂质感进行精细调控。
+
+在代码实现层面，我们选用 \href{https://docs.taichi-lang.org/}{Taichi} 作为并行编程框架。Taichi 提供了简洁高效的 GPU 并行加速能力，这对于具有复杂网格拓扑的高性能布料仿真至关重要。
+
+本章完整的可执行 Python 项目代码位于仓库 \url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{12\_pbd\_cloth} 目录中。
+
+\section{基于距离约束的抗拉伸性}
+\label{sec:ch33-stretching-constraints}
+
+绝大多数纺织面料最显著的力学特征是极强的抗拉伸能力。在 PBD 框架中，这一性质通过约束相邻连接粒子之间的距离使其始终保持在初始（静止）长度附近来实现。这是整个 PBD 体系中形式最简洁、却也最不可或缺的核心约束之一。
+
+\subsection{理论：距离约束表述}
+\label{subsec:ch33-distance-constraint-theory}
+
+考虑两个粒子 $i = 1, 2$，其当前空间位置分别为 $\vp_1$ 与 $\vp_2$，质量分别为 $m_1$ 与 $m_2$，两者之间的静止距离为 $d$。拉伸约束函数 $C$ 定义为当前距离与静止距离之差：
+
+\begin{definition}[拉伸约束]
+  \label{def:cloth:stretching_constraint}
+  两个粒子之间的\term{拉伸约束}{stretching constraint}函数 $C$ 定义为：
+  \begin{equation}
+    \label{eq:cloth:stretch_constraint}
+    C(\vp_1, \vp_2) = \norm{\vp_1 - \vp_2} - d.
+  \end{equation}
+  求解目标是寻找位置修正量 $\Delta \vp_1$ 与 $\Delta \vp_2$，使得 $C(\vp_1 + \Delta \vp_1, \vp_2 + \Delta \vp_2) = 0$。
+\end{definition}
+
+该约束函数关于两个粒子位置的梯度分别为：
+\[
+  \grad_{\vp_1} C = \frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}} = \vn
+  \qquad \text{以及} \qquad
+  \grad_{\vp_2} C = -\frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}} = -\vn,
+\]
+其中 $\vn$ 为沿两粒子连线方向的单位向量。
+
+套用\cref{ch:position-based-dynamics} 的通用 PBD 投影公式（\cref{eq:solver:lambda}），标量拉格朗日乘子 $\lambda$ 计算如下：
+\begin{equation}
+  \label{eq:cloth:lambda_stretch}
+  \lambda = \frac{C(\vp_1, \vp_2)}{w_1 \norm{\grad_{\vp_1} C}^2 + w_2 \norm{\grad_{\vp_2} C}^2} = \frac{\norm{\vp_1 - \vp_2} - d}{w_1 + w_2},
+\end{equation}
+其中 $w_i = 1 / m_i$ 为粒子 $i$ 的质量逆。
+
+随后，使两个粒子分别沿各自约束梯度的反方向移动，并按各自质量逆 $w_i$ 与乘子 $\lambda$ 进行加权缩放，即可得到两者的位置修正量：
+\begin{equation}
+  \label{eq:cloth:position_correction}
+  \begin{aligned}
+    \Delta \vp_1 &= -\frac{w_1}{w_1 + w_2}\bigl(\norm{\vp_1 - \vp_2} - d\bigr)\vn, \\
+    \Delta \vp_2 &= +\frac{w_2}{w_1 + w_2}\bigl(\norm{\vp_1 - \vp_2} - d\bigr)\vn.
+  \end{aligned}
+\end{equation}
+
+施加上述位置修正后，两个粒子将一步移动到精确满足静止边长的位置。总修正幅度按质量逆比例在两粒子间分配，既保证了较轻粒子产生较大位移、较重粒子产生较小位移，又严格维持了系统的线动量守恒。
+
+为了模拟不同弹性强度的织物，可以引入刚度参数 $k \in [0, 1]$ 对修正量 $\Delta \vp_i$ 进行缩放（或在 XPBD 下引入柔度参数 $\alpha$），从而灵活表现从完全不可伸长（$k = 1$，对应 $\alpha = 0$）到完全松弛无刚度（$k = 0$）的各类面料特性。
+
+\subsection{实现：距离约束求解器}
+\label{subsec:ch33-distance-constraint-impl}
+
+\begin{lstlisting}[language=Python,caption={基于 XPBD 投影的拉伸约束求解核函数}]
+@ti.kernel
+def solve_stretching_constraints(
+    compliance: ti.f64, dt: ti.f64, num_stretching_constraints: ti.i32,
+    pos: ti.template(), stretching_ids: ti.template(), stretching_lengths: ti.template(),
+    inv_mass: ti.template(), lambdas: ti.template()):
+    """Solve stretching constraints using PBD projection - implements Equation (33.1.3)"""
+    alpha = compliance / (dt * dt)
+    for i in range(num_stretching_constraints):
+        id0, id1 = stretching_ids[i, 0], stretching_ids[i, 1]
+        w0, w1 = inv_mass[id0], inv_mass[id1]
+        w_sum = w0 + w1
+        if w_sum == 0.0: continue
+        p0, p1 = pos[id0], pos[id1]
+        delta = p0 - p1
+        dist = delta.norm()
+        if dist == 0.0: continue
+        grad = delta / dist
+        C = dist - stretching_lengths[i]
+        dlambda = -(C + alpha * lambdas[i]) / (w_sum + alpha)
+        lambdas[i] += dlambda
+        pos[id0] += dlambda * w0 * grad
+        pos[id1] -= dlambda * w1 * grad
+\end{lstlisting}
+
+该核函数直接实现了\cref{eq:cloth:position_correction} 的位置投影更新：约束违背量 \texttt{C} 为当前距离与静止边长之差；拉格朗日乘子增量 \texttt{dlambda}（在部分文献记号中亦记作 \texttt{s}）在\cref{eq:cloth:lambda_stretch} 的基础上融合了 XPBD 柔度软化项；两个端点以相反符号施加位置修正，从而严格保持动量守恒。
+
+由于求解约束需要预先知道每条边的静止长度，我们在仿真正式启动前一次性计算并存储所有拉伸约束的初始边长：
+
+\begin{lstlisting}[language=Python,caption={初始化拉伸约束的静止边长}]
+@ti.kernel
+def init_physics():
+    """Initialize physics state including rest lengths for constraints"""
+    for i in range(num_stretching_constraints):
+        id0, id1 = stretching_ids[i, 0], stretching_ids[i, 1]
+        stretching_lengths[i] = (pos[id0] - pos[id1]).norm()
+\end{lstlisting}
+
+为了确定哪些边需要建立拉伸约束，我们遍历三角形网格拓扑并提取所有不重复的无向边：
+
+\begin{lstlisting}[language=Python,caption={从三角形网格拓扑中提取唯一边约束}]
+def find_constraint_indices(tri_ids_np):
+    """Extract edge constraints from triangle mesh topology"""
+    edge_to_tri_map = {}
+    for i, tri in enumerate(tri_ids_np):
+        for j in range(3):
+            v0_idx, v1_idx = tri[j], tri[(j + 1) % 3]
+            edge = tuple(sorted((v0_idx, v1_idx)))
+            if edge not in edge_to_tri_map:
+                edge_to_tri_map[edge] = []
+            edge_to_tri_map[edge].append(i)
+    
+    stretching_ids = list(edge_to_tri_map.keys())
+    return np.array(stretching_ids, dtype=np.int32)
+\end{lstlisting}
+
+该函数扫描所有三角形单元以提取网格中的全部唯一边作为拉伸约束；利用排序后的顶点索引二元组 \texttt{tuple(sorted(...))} 作为字典键，能够保证无论相邻三角形的环绕方向如何，每条公共边都只被唯一记录一次。
+
+\section{二面角弯曲约束}
+\label{sec:ch33-bending-constraints}
+
+仅依靠面内拉伸约束虽然能维持布料网格的拓扑与面积完整性，却无法阻止相邻三角形发生毫无阻力的非自然锐角折叠。决定布料如何起皱、悬垂与铺展的抗弯刚度，需要通过对相邻三角形之间的夹角施加几何约束来建模。
+
+\subsection{理论：二面角约束表述}
+\label{subsec:ch33-dihedral-angle-theory}
+
+考虑共享一条公共边 $(\vp_1, \vp_2)$ 的一对相邻三角形 $(\vp_1, \vp_3, \vp_2)$ 与 $(\vp_1, \vp_2, \vp_4)$（见\cref{fig:bending_constraints}）。布料的抗弯曲能力可表示为这两个三角形之间\term{二面角}{dihedral angle} $\phi$（即两三角形各自单位法向量 $\vn_1$ 与 $\vn_2$ 之间的夹角）的函数，弯曲约束的目标是将当前二面角恢复至其初始静止角度 $\phi_0$。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.84\textwidth}{!}{\input{figures/ch33/bending.tikz}}
+  \caption[二面角弯曲约束几何示意]{\textbf{弯曲约束几何示意。}图中展示了三维空间 $\R^3$ 中共享公共边 $(\vp_1, \vp_2)$ 的一对相邻三角形及其法向量二面角 $\phi_0$（左为沿公共边方向的侧视图，右为三维透视图）。}
+  \label{fig:bending_constraints}
+\end{figure}
+
+\begin{definition}[二面角弯曲约束]
+  \label{def:cloth:bending_constraint}
+  由四个顶点构成的两个相邻三角形的\term{二面角弯曲约束}{dihedral angle bending constraint}函数 $C_{\mathrm{bend}}$ 定义为：
+  \begin{equation}
+    \label{eq:cloth:bend_constraint}
+    C_{\mathrm{bend}}(\vp_1, \vp_2, \vp_3, \vp_4) = \arccos(\vn_1 \cdot \vn_2) - \phi_0,
+  \end{equation}
+  其中两个三角形的单位法向量分别为（记相对边向量 $\vp_{a,1} = \vp_a - \vp_1$，$a \in \{2, 3, 4\}$）：
+  \[
+    \begin{aligned}
+      \vn_1 &= (\vp_{2,1} \times \vp_{3,1}) / \norm{\vp_{2,1} \times \vp_{3,1}}, \\
+      \vn_2 &= (\vp_{2,1} \times \vp_{4,1}) / \norm{\vp_{2,1} \times \vp_{4,1}}.
+    \end{aligned}
+  \]
+\end{definition}
+
+在求得 $C_{\mathrm{bend}}$ 关于四个顶点位置 $(\vp_1, \vp_2, \vp_3, \vp_4)$ 的解析梯度后，即可直接套用标准 PBD 投影机制导出各顶点的位置修正量；弯曲刚度的强弱由参数 $k_{\mathrm{bend}}$（或相应弯曲柔度）控制。
+
+二面角表述的一个突出优势在于它与面内拉伸完全解耦：由于二面角完全由归一化后的单位法向量定义，该约束对三角形各边的边长缩放具有严格不变性。
+
+\subsection{替代方案：等距弯曲模型}
+\label{subsec:ch33-isometric-bending}
+
+对于近似不可伸长（nearly inextensible）的薄壳曲面，还可以采用\term{等距弯曲模型}{isometric bending model}~\cite{bergou2006quadratic}。该模型基于弯曲能量的局部海森矩阵给出了一种计算非常稳健的二次型表述。
+
+具体而言，针对网格的每条内部公共边 $\vect{e}_0$，考察由其两侧相邻三角形的四个顶点组成的局部模板（stencil），记这四个顶点位置为 $\vp_0, \vp_1, \vp_2, \vp_3$。该模板上的局部弯曲能量可定义为一个二次型：
+\begin{equation}
+  \label{eq:cloth:iso_energy}
+  E_{\mathrm{bend}}(\vp_s) = \frac{1}{2} \sum_{i, j \in \{0, 1, 2, 3\}} Q_{ij} \bigl(\vp_i\T \vp_j\bigr),
+\end{equation}
+其中 $\vp_s = (\vp_0, \vp_1, \vp_2, \vp_3)\T$ 为局部模板顶点位置堆叠向量，$\mat{Q} \in \R^{4 \times 4}$ 为由静止网格几何预先决定的常矩阵，表征弯曲能量的局部海森算子。
+
+据此可直接由弯曲能量定义弯曲约束函数：$C_{\mathrm{bend}}(\vp_s) = E_{\mathrm{bend}}(\vp_s)$。由于该能量是顶点位置的二次函数，其约束梯度关于当前顶点位置呈纯线性关系，计算极为简洁高效：
+\begin{equation}
+  \label{eq:cloth:iso_gradient}
+  \pdv{C_{\mathrm{bend}}}{\vp_i} = \sum_{j \in \{0, 1, 2, 3\}} Q_{ij} \vp_j.
+\end{equation}
+该模型尤其适合服装面料仿真——在这类场景中，织物形变近似满足等距（isometric，即几乎不发生面内拉伸）假设。
+
+\subsection{实现：弯曲约束求解器}
+\label{subsec:ch33-bending-constraint-impl}
+
+\begin{lstlisting}[language=Python,caption={基于跨边距离近似的弯曲约束求解核函数}]
+@ti.kernel
+def solve_bending_constraints(
+    compliance: ti.f64, dt: ti.f64, num_bending_constraints: ti.i32,
+    pos: ti.template(), bending_ids: ti.template(), bending_lengths: ti.template(),
+    inv_mass: ti.template(), lambdas: ti.template()):
+    """Solve bending constraints using distance-based approach"""
+    alpha = compliance / (dt * dt)
+    for i in range(num_bending_constraints):
+        id0, id1 = bending_ids[i, 0], bending_ids[i, 1]
+        w0, w1 = inv_mass[id0], inv_mass[id1]
+        w_sum = w0 + w1
+        if w_sum == 0.0: continue
+        p0, p1 = pos[id0], pos[id1]
+        delta = p0 - p1
+        dist = delta.norm()
+        if dist == 0.0: continue
+        grad = delta / dist
+        C = dist - bending_lengths[i]
+        dlambda = -(C + alpha * lambdas[i]) / (w_sum + alpha)
+        lambdas[i] += dlambda
+        pos[id0] += dlambda * w0 * grad
+        pos[id1] -= dlambda * w1 * grad
+\end{lstlisting}
+
+在工程实现中，上述核函数采用了一种轻量化的距离近似策略：将弯曲约束建模为共享公共边的两个相邻三角形中\textbf{一对非相邻对角顶点}之间的距离约束。尽管这种近似没有完整解析计算反余弦二面角及其四个顶点梯度，但在面内拉伸本身较硬的前提下，它提供了一套计算开销极低且在众多实时布料仿真场景中表现优良的抗弯近似方案。
+
+与拉伸约束同理，我们需要在仿真启动前预先计算所有弯曲对角顶点对之间的静止距离：
+
+\begin{lstlisting}[language=Python,caption={初始化拉伸与弯曲约束的静止长度}]
+@ti.kernel
+def init_physics():
+    """Initialize physics state including rest lengths for all constraints"""
+    # Initialize stretching constraint rest lengths
+    for i in range(num_stretching_constraints):
+        id0, id1 = stretching_ids[i, 0], stretching_ids[i, 1]
+        stretching_lengths[i] = (pos[id0] - pos[id1]).norm()
+    
+    # Initialize bending constraint rest lengths
+    for i in range(num_bending_constraints):
+        id0, id1 = bending_ids[i, 0], bending_ids[i, 1]
+        bending_lengths[i] = (pos[id0] - pos[id1]).norm()
+\end{lstlisting}
+
+为了构建弯曲约束的顶点索引表，我们在网格拓扑中找出所有恰好被两个三角形共享的内部公共边，然后在两侧三角形各自不属于该公共边的两个对角顶点之间建立一条弯曲约束：
+
+\begin{lstlisting}[language=Python,caption={从三角形网格中同时提取拉伸约束与弯曲约束}]
+def find_constraint_indices(tri_ids_np):
+    """Extract both stretching and bending constraints from triangle mesh"""
+    edge_to_tri_map = {}
+    for i, tri in enumerate(tri_ids_np):
+        for j in range(3):
+            v0_idx, v1_idx = tri[j], tri[(j + 1) % 3]
+            edge = tuple(sorted((v0_idx, v1_idx)))
+            if edge not in edge_to_tri_map:
+                edge_to_tri_map[edge] = []
+            edge_to_tri_map[edge].append(i)
+    
+    stretching_ids = list(edge_to_tri_map.keys())
+    bending_ids = []
+    
+    # Find bending constraints (non-adjacent vertices in adjacent triangles)
+    for edge, tris in edge_to_tri_map.items():
+        if len(tris) == 2:
+            tri0_idx, tri1_idx = tris[0], tris[1]
+            p2 = [v for v in tri_ids_np[tri0_idx] if v not in edge][0]
+            p3 = [v for v in tri_ids_np[tri1_idx] if v not in edge][0]
+            bending_ids.append([p2, p3])
+    
+    return np.array(stretching_ids, dtype=np.int32), np.array(bending_ids, dtype=np.int32)
+\end{lstlisting}
+
+这样便在相邻三角形的对角顶点之间编织起了一张抵抗折叠弯曲形变的跨边约束网络。在材料参数设置上，我们可分别指定拉伸柔度与弯曲柔度：
+
+\begin{lstlisting}[language=Python,caption={拉伸柔度与弯曲柔度参数配置}]
+stretching_compliance = 0.0  # Very stiff stretching (nearly inextensible)
+bending_compliance = 1.0      # Moderate bending resistance
+\end{lstlisting}
+
+较小的拉伸柔度使布料几乎不可伸长，而较大的弯曲柔度则赋予布料更高的弯曲柔顺度，从而营造出柔软顺滑、自然垂坠的织物质感。
+
+\section{完整的布料仿真}
+\label{sec:ch33-cloth-framework}
+
+现在我们将前两节实现的拉伸约束与弯曲约束组装起来，构建完整的布料仿真系统。每个仿真子步的主循环依次执行预测步、两类约束的交替迭代投影、交互抓取施加以及速度后处理更新：
+
+\begin{lstlisting}[language=Python,caption={布料仿真的单子步主循环}]
+def substep(grab_id, grab_x, grab_y, grab_z):
+    """Complete cloth simulation integrating all components"""
+    pre_solve(sdt)
+    for _ in range(solver_iterations):
+        solve_stretching_constraints(stretching_compliance, sdt)
+        solve_bending_constraints(bending_compliance, sdt)
+    apply_grab(grab_id, grab_x, grab_y, grab_z)
+    post_solve(sdt)
+\end{lstlisting}
+
+在每次求解器迭代中，算法交替求解拉伸约束与弯曲约束：优先求解拉伸约束以奠定布料的面内结构完整性，随后求解弯曲约束以刻画自然的悬垂与褶皱形态。
+
+在启动仿真循环之前，还需要严谨地初始化物理状态。对于非均匀或一般三角形网格上的布料仿真，必须依据各三角形的面积合理分配顶点质量，才能确保物理响应与网格剖分密度一致：
+
+\begin{lstlisting}[language=Python,caption={基于三角形面积分配质量的完整物理状态初始化}]
+@ti.kernel
+def init_physics():
+    """Initialize physics state with proper mass distribution"""
+    for i in range(num_particles):
+        prev_pos[i] = pos[i]
+        vel[i] = ti.Vector([0.0, 0.0, 0.0])
+    
+    inv_mass.fill(0.0)
+    for i in range(num_tris):
+        id0, id1, id2 = tri_ids[i * 3], tri_ids[i * 3 + 1], tri_ids[i * 3 + 2]
+        p0, p1, p2 = pos[id0], pos[id1], pos[id2]
+        area = 0.5 * (p1 - p0).cross(p2 - p0).norm()
+        p_inv_mass = 1.0 / (area / 3.0) if area > 0 else 0.0
+        inv_mass[id0] += p_inv_mass
+        inv_mass[id1] += p_inv_mass
+        inv_mass[id2] += p_inv_mass
+    
+    # Initialize constraint rest lengths
+    for i in range(num_stretching_constraints):
+        id0, id1 = stretching_ids[i, 0], stretching_ids[i, 1]
+        stretching_lengths[i] = (pos[id0] - pos[id1]).norm()
+    for i in range(num_bending_constraints):
+        id0, id1 = bending_ids[i, 0], bending_ids[i, 1]
+        bending_lengths[i] = (pos[id0] - pos[id1]).norm()
+    
+    for i in range(num_particles):
+        original_inv_mass[i] = inv_mass[i]
+\end{lstlisting}
+
+上述初始化核函数根据相邻三角形的面积计算顶点质量逆分布，确保与较大三角形相邻的顶点具有相应的惯性权重，使织物在外力与重力作用下表现出协调真实的动力学响应。
+
+对于经典的“悬挂布料”测试场景，我们通过将顶端顶点的质量逆置零（$w_i = 0$）来将其固定在空间中：
+
+\begin{lstlisting}[language=Python,caption={通过将质量逆置零固定布料顶端顶点}]
+@ti.kernel
+def pin_top_vertices():
+    """Pin vertices with highest Y values (top of cloth) by setting their inverse mass to zero"""
+    max_y = -1e9
+    for i in range(num_particles):
+        if pos[i].y > max_y:
+            max_y = pos[i].y
+    for i in range(num_particles):
+        if pos[i].y >= max_y - 1e-6:
+            inv_mass[i] = 0.0
+\end{lstlisting}
+
+由此便构造出顶边受固定约束、其余部分在重力作用下自由摆动悬垂的布料场景。
+
+此外，该仿真系统还内置了实时鼠标交互拖拽功能：
+
+\begin{lstlisting}[language=Python,caption={对指定布料粒子施加交互式拖拽控制}]
+@ti.kernel
+def apply_grab(particle_idx: ti.i32, target_x: ti.f64, target_y: ti.f64, target_z: ti.f64):
+    """Apply interactive manipulation to a specific particle"""
+    if particle_idx != -1:
+        target_pos = ti.Vector([target_x, target_y, target_z])
+        pos[particle_idx] = target_pos
+        vel[particle_idx] = ti.Vector([0.0, 0.0, 0.0])
+        grab_indicator_pos[0] = target_pos
+\end{lstlisting}
+
+该核函数允许用户在仿真运行过程中实时抓取并拖动布料上的特定顶点，既便于直观测试不同柔度参数下的面料手感，也能方便地创作丰富的交互动画效果。
+
+\subsection{仿真结果}
+\label{subsec:ch33-simulation-results}
+
+完整的布料仿真器仅凭几何约束投影便呈现出自然逼真的织物动力学行为，清晰展示了布料的悬垂、褶皱演化以及对重力和外部交互拖拽的灵敏响应（见\cref{fig:cloth:bending}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{ch33/cloth_filmstrip.png}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/position-based-simulations/case-study-cloth-simulation/cloth_framework.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/position-based-simulations/case-study-cloth-simulation/cloth_framework.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[重力作用下的布料悬垂仿真结果]{\textbf{重力作用下的布料悬垂仿真。}拉伸约束与弯曲约束共同维持织物的边长与曲率，使布料在悬挂摆动过程中展现自然的垂坠与褶皱效果。}
+  \label{fig:cloth:bending}
+\end{figure}
