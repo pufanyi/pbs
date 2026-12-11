@@ -1,0 +1,174 @@
+\chapter{边界条件与摩擦接触}
+\label{ch:boundary-conditions-and-frictional-contact}
+
+在前面两章对控制方程强形式与弱形式的推导中，为了使脉络简洁直观，我们暂未引入狄利克雷边界条件与摩擦接触。然而，正如我们在第二部分“边界处理”（\cref{ch:dirichlet-boundary-conditions}至\cref{ch:moving-boundary-conditions}）中所学到的那样，这些边界与接触信息对于精确模拟各类真实的固体动力学过程至关重要。
+
+\section{引入边界条件}
+\label{sec:ch18-incorporate-bc}
+
+在前文推导出的弱形式（见\cref{eq:lec16:weakform_lagrangian}）中，包含一项刻画外部环境作用在固体边界上面力的边界积分 $\int_{\partial\Omega^0} \allowbreak Q_i(\vX, t) \allowbreak T_i(\vX, t) \dd s(\vX)$。
+
+如果问题中没有任何狄利克雷边界条件，则整个边界均按照\term{诺伊曼边界条件}{Neumann Boundary Conditions, NBC}处理，此时边界面力作为问题设定的一部分直接给定。回顾我们在\cref{ch:dirichlet-boundary-conditions} 中讨论过的狄利克雷边界条件（DBC）：在那类边界上，边界点的位置（或位移）被直接指定。在真实物理过程中，之所以狄利克雷边界上的位移能够精确等于给定值，是因为有相应的外部约束力作用在该边界上；而这些约束反力需要根据给定的边界位移反解计算出来。
+
+在一般的固体仿真问题中，固体边界既可以包含狄利克雷边界，也可以包含诺伊曼边界；对任意时刻 $t \ge 0$，这一更一般的问题表述可以写成如下强形式：
+\begin{equation}
+  \label{eq:lec18:strong_form_with_BC}
+  \begin{aligned}
+    R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) &= \grad^{\vX} \cdot \mP(\vX, t) + R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t), &&\forall\ \vX \in \Omega^0; \\
+    \vx &= \vx_D(\vX, t), &&\forall\ \vX \in \Gamma_D; \\
+    \mP(\vX, t)\vect{N}(\vX) &= \vect{T}_N(\vX, t), &&\forall\ \vX \in \Gamma_N.
+  \end{aligned}
+\end{equation}
+这里 $\Gamma_N$ 与 $\Gamma_D$ 分别表示诺伊曼边界与狄利克雷边界，满足 $\Gamma_N \cup \Gamma_D = \partial\Omega_0$ 且 $\Gamma_N \cap \Gamma_D = \emptyset$，而 $\vx_D$ 与 $\vect{T}_N$ 均为已知给定量。由动量守恒方程（见\cref{eq:lec18:strong_form_with_BC} 第一式）推导出弱形式后，边界积分项 $\int_{\partial\Omega^0} Q_i(\vX, t) T_i(\vX, t) \dd s(\vX)$ 可以按狄利克雷边界与诺伊曼边界拆分为两部分分别处理：
+\[
+  \begin{aligned}
+    \int_{\partial\Omega^0} Q_i(\vX, t) T_i(\vX, t) \dd s(\vX)
+    ={}& \int_{\Gamma_D} Q_i(\vX, t) T_{D|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_N} Q_i(\vX, t) T_{N|i}(\vX, t) \dd s(\vX).
+  \end{aligned}
+\]
+
+对于诺伊曼边界，由于面力 $\vect{T}_N(\vX, t)$ 已经给定，上述积分在离散化后即可直接计算求值；然而对于狄利克雷边界，约束面力 $\vect{T}_D(\vX, t)$ 在解出整个问题之前仍是未知的。因此，一种直接的思路是将狄利克雷边界上的面力作为额外未知量引入，联立求解由离散弱形式方程与狄利克雷边界条件共同组成的耦合方程组。
+
+\begin{remark}[优化形式]
+  \label{rem:lec18:optimization_form}
+  在\cref{ch:optimization-framework} 引入的优化表述中，系统的势能并不包含任何狄利克雷边界项，相当于忽略了弱形式在狄利克雷边界上的面积分。这一做法之所以合理有效，是因为狄利克雷边界条件将通过线性等式约束强制施加，而受约束自由度上原有的离散弱形式平衡方程将被边界约束直接覆盖。
+\end{remark}
+
+\section{用于无穿透的法向接触}
+\label{sec:ch18-normal-contact}
+
+为了在仿真过程中防止固体发生自交穿透（self-interpenetration），必须施加几何约束，确保形变映射 $\phi(\cdot, t) : \Omega^0 \to \Omega^t$ 对任意时刻 $t \ge 0$ 始终为\term{双射}{bijective}。这一双射性质在物理上由作用在成对接触表面区域（记为 $\Gamma_C$）上的边界接触力来维持。我们可以将这类接触力看作另一组诺伊曼边界条件：它仅在需要阻止几何穿透时才在接触区域 $\Gamma_C$ 上施加额外排斥力。据此，我们可以将弱形式中的边界积分项进一步扩展如下：
+\begin{equation}
+  \label{eq:lec18:boundary_int_with_contact}
+  \begin{aligned}
+    \int_{\partial\Omega^0} Q_i(\vX, t) T_i(\vX, t) \dd s(\vX)
+    ={}& \int_{\Gamma_D} Q_i(\vX, t) T_{D|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_N} Q_i(\vX, t) T_{N|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_C} Q_i(\vX, t) T_{C|i}(\vX, t) \dd s(\vX),
+  \end{aligned}
+\end{equation}
+其中 $\vect{T}_N(\vX, t)$ 是问题设定中原有的诺伊曼边界面力，而 $\vect{T}_C(\vX, t)$ 则是源于双射无穿透约束的法向接触面力。
+
+与狄利克雷边界条件类似，$\vect{T}_C(\vX, t)$ 同样只有在解出问题之后才能确定；然而，施加无穿透不等式约束比直接指定边界位移要复杂得多。幸运的是，我们可以采用增量势接触（IPC）中关于 $\vect{T}_C(\vX, t)$ 的近似本构模型，将法向接触面力表示为位置场 $\vx$ 的函数，从而只需在系统中纳入这一额外的保守力即可严格保证无穿透。
+
+\begin{remark}[重叠的边界区域]
+  \label{rem:lec18:contact_conditions}
+  需要注意，此处的接触边界 $\Gamma_C$ 可以同时与 $\Gamma_D$ 和 $\Gamma_N$ 发生重叠。当自由（诺伊曼）边界与狄利克雷边界发生接触时，作用在狄利克雷边界部分上的接触力 $\vect{T}_C(\vX, t)$ 在施加狄利克雷位置约束时同样会被忽略覆盖；然而，如果两个狄利克雷边界彼此发生几何穿透，那么在双射无穿透约束下原问题将无解。
+\end{remark}
+
+\section{障碍势能}
+\label{sec:ch18-barrier-potential}
+
+正如\cref{ch:distance-barrier} 所讨论的，IPC 处理固体与外部障碍物接触的基本原理是利用障碍函数保证任意节点自由度（DOF）与障碍物之间的有符号距离在整个仿真过程中始终为正。为了处理自接触（包括针对余维薄壳或曲线物体的接触），这一思想被进一步推广为：确保任意边界点与其余边界之间的\emph{无符号}距离在整个仿真过程中始终非零。
+
+先考虑边界上两个发生碰撞的表面子区域 $\Gamma_1 \subset \partial\Omega^0$ 与 $\Gamma_2 \subset \partial\Omega^0$。对于任意物质点 $\vX_1 \in \Gamma_1$，我们必须确保 $\vX_1$ 到 $\Gamma_2$ 上任意点的最近距离始终不为零。这可以通过对该最小距离施加障碍函数来实现，障碍函数的负梯度即给出法向接触面力：
+\begin{equation}
+  \label{eq:lec18:solid_solid_contact_force}
+  \vect{T}_C(\vX_1, t) = -\pdv{b\bigl(\min_{\vX_2 \in \Gamma_2} \norm{\vx(\vX_1, t) - \vx(\vX_2, t)},\, \hat{d}\bigr)}{\vx(\vX_1, t)},
+\end{equation}
+其中作为接触势能面密度的障碍函数 $b$ 定义为：
+\begin{equation}
+  \label{eq:lec18:barrier_func}
+  b(d, \hat{d}) =
+  \begin{cases}
+    \dfrac{\kappa}{2}\hat{d}\left(\dfrac{d}{\hat{d}} - 1\right)\ln\dfrac{d}{\hat{d}}, & 0 < d < \hat{d}, \\[1.2ex]
+    0, & d \ge \hat{d}.
+  \end{cases}
+\end{equation}
+当距离趋近于零时，该障碍函数趋向于正无穷，从而提供任意大的排斥力以阻止几何穿透；当距离大于阈值 $\hat{d}$（未发生接触）时，不产生任何接触力。借助障碍函数，非光滑的接触约束被近似为一个保守力本构模型，从而能够通过基于优化的时间积分器进行自洽求解。
+
+\begin{remark}[障碍能量密度]
+  \label{rem:lec18:barrier_density}
+  与\cref{eq:lec7:barrier_func} 相比，此处的障碍能量面密度函数额外乘上了厚度因子 $\hat{d}$，以便在执行表面积分后保持能量单位（量纲）一致。回顾\cref{rm:lec7:contact_layer} 可知，障碍势能可以直观地想象为包裹在固体边界外侧的一层超薄（厚度为 $\hat{d}$）虚拟材料的弹性势能，其中接触刚度 $\kappa$ 类似于材料的杨氏模量。
+\end{remark}
+
+\begin{remark}[极小值算子]
+  \label{rem:lec18:min_operator}
+  当存在多个点到 $\vX_1$ 具有相同的最小距离时，应当将 $\vX_1$ 到所有这些最近点的距离障碍项累加起来。$\min$ 算子本身是非光滑的，这仍会给基于优化的时间积分带来困难。在第五部分（\cref{ch:piecewise-linear-boundaries}）中，我们将展示如何沿用\cref{ch:distance-barrier} 的处理思路对该算子进行离散求和近似。
+\end{remark}
+
+上述两个碰撞区域的情形会在弱形式中产生如下两项边界积分：
+\[
+  \int_{\Gamma_1} Q_i(\vX_1, t) T_{C_1|i}(\vX_1, t) \dd s(\vX_1) + \int_{\Gamma_2} Q_i(\vX_2, t) T_{C_2|i}(\vX_2, t) \dd s(\vX_2),
+\]
+其中 $\vect{T}_{C_1}$ 由\cref{eq:lec18:solid_solid_contact_force} 定义，而 $\vect{T}_{C_2}$ 定义为：
+\begin{equation}
+  \label{eq:lec18:solid_solid_contact_force2}
+  \vect{T}_{C_2}(\vX_2, t) = -\pdv{b\bigl(\min_{\vX_1 \in \Gamma_1} \norm{\vx(\vX_2, t) - \vx(\vX_1, t)},\, \hat{d}\bigr)}{\vx(\vX_2, t)}.
+\end{equation}
+
+不过，上述例子忽略了 $\Gamma_1$ 与 $\Gamma_2$ 各自内部的自接触。若将其推广至整个求解域边界上的一般自接触，我们仍可如\cref{eq:lec18:boundary_int_with_contact} 那样保留单一接触边界积分项 $\int_{\Gamma_C} Q_i(\vX, t) \allowbreak T_{C|i}(\vX, t) \dd s(\vX)$，并将接触面力更一般地定义为：
+\begin{equation}
+  \label{eq:lec18:solid_self_contact_force}
+  \vect{T}_C(\vX, t) = -\pdv{b\bigl(\min_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\, \hat{d}\bigr)}{\vx(\vX, t)},
+\end{equation}
+其中 $\mathcal{N}(\vX) = \{ \vX_N \in \R^d \mid \norm{\vX_N - \vX} < r \}$ 是围绕物质点 $\vX$、半径 $r$ 足够小的无穷小邻域球（二维下为小圆），用于避免边界点与其自身测地邻近点之间产生不必要的虚假接触排斥力。
+
+\begin{remark}[障碍力的极限收敛条件]
+  \label{rem:lec18:barrier_force_limit}
+  在\cref{eq:lec18:solid_self_contact_force} 中，位于邻域 $\mathcal{N}(\vX)$ 内部的点被排除在自接触计算之外，这是对宏观视角下不连续的接触力进行光滑近似时所做的必要权衡；同理，距离阈值 $\hat{d}$ 也引入了另一项近似误差来源。然而，当 $\hat{d} \to 0$ 且 $r \to 0$ 时，该模型将收敛至精确的不连续接触定义。需要注意，取极限时还必须满足 $\hat{d}/r \to 0$；否则在邻域外仍可能存在介于 $r$ 与 $\hat{d}$ 之间的距离 $d$，导致障碍函数在极限过程中发散。
+\end{remark}
+
+最后，我们可以定义整个接触边界 $\Gamma_C$ 上的总\term{接触障碍势能}{contact barrier potential}：
+\begin{equation}
+  \label{eq:lec18:barrier_potential}
+  \int_{\Gamma_C} \frac{1}{2} b\left(\min_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\, \hat{d}\right) \dd s(\vX).
+\end{equation}
+此处之所以引入系数 $\frac{1}{2}$，是因为由对称性可知，每一对接触点的障碍能量密度 $b$ 在上述边界积分中都会被统计两次；在求导计算障碍接触力时，这两处出现均需参与求导，因此乘以系数 $\frac{1}{2}$ 恰好能与\cref{eq:lec18:solid_self_contact_force} 中的接触面力定义相匹配。我们将在第五部分离散弱形式的讨论中对此作进一步详细说明。
+
+弱形式本身并不直接需要写出接触势能泛函，但该势能对于基于优化的时间积分框架大有裨益。
+
+\section{摩擦力}
+\label{sec:ch18-friction-force}
+
+与\cref{ch:frictional-contact} 的分析相类似，在库仑摩擦约束下使耗散率最大化，可以变分方式定义单位参考面积上的摩擦面力：
+\begin{equation}
+  \label{eq:lec18:frictionForceDef}
+  \begin{aligned}
+    \vect{T}_F(\vX, t) &= \argmin_{\vect{\beta} \in \R^d} \vect{\beta}\T \vect{V}_F(\vX, t) \\
+    \text{s.t.}\quad &\norm{\vect{\beta}} \le \mu \norm{\vect{T}_C(\vX, t)} \quad \text{且}\quad \vect{\beta} \cdot \vect{N}(\vX, t) = 0.
+  \end{aligned}
+\end{equation}
+这里，$\vect{V}_F(\vX, t) = \vect{V}(\vX, t) - \vect{V}(\vX_2, t)$ 是物质点 $\vX$ 与最近接触点 $\vX_2 = \allowbreak \argmin_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \allowbreak \norm{\vx(\vX, t) - \vx(\vX_2, t)}$\footnote{原书此处写作 $\argmin_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \allowbreak \norm{\vX - \vX_2}$，在形变运动构型下实际应按当前世界空间距离 $\norm{\vx(\vX, t) - \vx(\vX_2, t)}$ 确定最近接触配对点（与\cref{eq:lec18:solid_self_contact_force} 一致）。}之间的相对滑移速度，$\mu$ 为摩擦系数，$\vect{T}_C$ 为单位参考面积上的法向接触力，$\vect{N}(\vX, t)$ 为接触界面法向。
+
+上述变分定义等价于显式表达式：
+\begin{equation}
+  \label{eq:lec18:smooth-frict}
+  \vect{T}_F(\vX, t) = -\mu \norm{\vect{T}_C(\vX, t)}\, f\bigl(\norm{\vect{V}_F(\vX, t)}\bigr)\, \vect{s}\bigl(\vect{V}_F(\vX, t)\bigr),
+\end{equation}
+其中当 $\norm{\vect{V}_F} > 0$ 时有单位滑移方向 $\vect{s}(\vect{V}_F) = \frac{\vect{V}_F}{\norm{\vect{V}_F}}$，而当 $\norm{\vect{V}_F} = 0$ 时 $\vect{s}(\vect{V}_F)$ 可取与 $\vect{N}(\vX, t)$ 正交的任意单位向量。
+
+此外，摩擦幅值缩放函数 $f$ 关于 $\vect{V}_F$ 同样是非光滑的：当 $\norm{\vect{V}_F} > 0$ 时 $f(\norm{\vect{V}_F}) = 1$，而当 $\norm{\vect{V}_F} = 0$ 时 $f(\norm{\vect{V}_F}) \in [0, 1]$。这些非光滑性质会严重阻碍甚至破坏基于梯度的优化算法的收敛性。此处对摩擦-速度本构关系的磨光光滑化（mollification）完全沿用\cref{ch:frictional-contact} 中所介绍的方法。
+
+\section{小结}
+\label{sec:ch18-summary}
+
+至此，我们在连续介质设定下完整探讨了诺伊曼边界条件、狄利克雷边界条件以及摩擦接触，从而构建起严谨完备的固体动力学问题表述。将所有控制方程与约束合并为强形式，对任意时刻 $t \ge 0$ 有：
+\begin{equation}
+  \label{eq:lec18:strong_form_with_BC_and_fric_contact}
+  \begin{aligned}
+    R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) &= \grad^{\vX} \cdot \mP(\vX, t) + R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t), &&\forall\ \vX \in \Omega^0; \\
+    \vx &= \vx_D(\vX, t), &&\forall\ \vX \in \Gamma_D; \\
+    \mP(\vX, t)\vect{N}(\vX) &= \vect{T}_N(\vX, t) + \vect{T}_C(\vX, t) + \vect{T}_F(\vX, t), &&\forall\ \vX \in \Gamma_N; \\
+    \phi(\vX, t) : \Omega^0 &\to \Omega^t \ \text{为双射}, &&\forall\ \vX \in \Omega^0; \\
+    \vect{T}_F(\vX, t) &= \argmin_{\vect{\beta} \in \R^d} \vect{\beta}\T \vect{V}_F(\vX, t) && \\
+    \text{s.t.}\quad &\norm{\vect{\beta}} \le \mu \norm{\vect{T}_C(\vX, t)},\ \ \vect{\beta} \cdot \vect{N}(\vX, t) = 0, &&\forall\ \vX \in \Gamma_C.
+  \end{aligned}
+\end{equation}
+
+在推导出动量方程的弱形式后，其边界积分项可分解为如下四项之和：
+\begin{equation}
+  \label{eq:lec18:boundary_int_with_fric_contact}
+  \begin{aligned}
+    \int_{\partial\Omega^0} Q_i(\vX, t) T_i(\vX, t) \dd s(\vX)
+    ={}& \int_{\Gamma_D} Q_i(\vX, t) T_{D|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_N} Q_i(\vX, t) T_{N|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_C} Q_i(\vX, t) T_{C|i}(\vX, t) \dd s(\vX) \\
+    &+ \int_{\Gamma_C} Q_i(\vX, t) T_{F|i}(\vX, t) \dd s(\vX).
+  \end{aligned}
+\end{equation}
+
+在这四项中，只有诺伊曼面力 $\vect{T}_N(\vX, t)$ 是预先给定的已知量，其余所有边界面力均需在耦合系统求解后才能确定。幸运的是，在优化时间积分框架下，狄利克雷边界条件可以直接作为线性等式约束简洁地施加；而摩擦接触面力 $\vect{T}_C(\vX, t)$ 与 $\vect{T}_F(\vX, t)$ 均可光滑近似为具有可控误差的保守力。
+
+在下一部分（第五部分）中，我们将探讨如何利用有限元方法（FEM）对上述含边界与摩擦接触的弱形式进行空间离散化，将本部分的连续理论推导与离散数值仿真方法紧密衔接起来。

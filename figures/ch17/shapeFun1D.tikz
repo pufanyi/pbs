@@ -1,0 +1,62 @@
+\begin{tikzpicture}[
+  x=1.95cm,
+  y=2.20cm,
+  axis/.style={black!75, line width=0.6pt},
+  tick/.style={black!75, line width=0.5pt},
+]
+  \definecolor{cN1}{RGB}{0,114,189}
+  \definecolor{cN2}{RGB}{217,83,25}
+  \definecolor{cN3}{RGB}{237,177,32}
+  \definecolor{cF}{RGB}{126,47,142}
+  \definecolor{cApprox}{RGB}{119,172,48}
+
+  % Axes
+  \draw[axis] (0,0) -- (4.05,0);
+  \draw[axis] (0,0) -- (0,2.35);
+
+  % X ticks
+  \foreach \x in {0,1,2,3,4} {
+    \draw[tick] (\x,0) -- (\x,0.035);
+    \node[below=3pt, font=\small] at (\x,0) {$\x$};
+  }
+
+  % Y ticks
+  \foreach \y/\lbl in {0/0, 0.5/0.5, 1/1, 1.5/1.5, 2/2} {
+    \draw[tick] (0,\y) -- (0.04,\y);
+    \node[left=3pt, font=\small] at (0,\y) {$\lbl$};
+  }
+
+  % Hat basis functions N_1, N_2, N_3
+  \draw[cN1, line width=1.35pt, line join=round] (0,0) -- (1,1) -- (2,0);
+  \draw[cN2, line width=1.35pt, line join=round] (1,0) -- (2,1) -- (3,0);
+  \draw[cN3, line width=1.35pt, line join=round] (2,0) -- (3,1) -- (4,0);
+
+  % Smooth function f(x) = 2 - 0.55*(x - 1.55)^2 on [1, 3]
+  \draw[cF, line width=2.2pt, domain=1:3, samples=60]
+    plot (\x, {2.0 - 0.41*(\x - 1.56)*(\x - 1.56)});
+
+  % Piecewise-linear interpolant \sum_i f(x_i) N_i(x)
+  % At x=1: 2 - 0.41*(-0.56)^2 = 1.8714
+  % At x=2: 2 - 0.41*(0.44)^2  = 1.9206
+  % At x=3: 2 - 0.41*(1.44)^2  = 1.1498
+  \draw[cApprox, line width=2.2pt, line join=round]
+    (1,1.8714) -- (2,1.9206) -- (3,1.1498);
+
+  % Top legend
+  \begin{scope}[shift={(0.12, 2.22)}, font=\footnotesize]
+    \draw[cN1, line width=1.35pt] (0,0) -- (0.20,0);
+    \node[right=1pt] at (0.20,0) {$N_1(x)$};
+
+    \draw[cN2, line width=1.35pt] (0.76,0) -- (0.96,0);
+    \node[right=1pt] at (0.96,0) {$N_2(x)$};
+
+    \draw[cN3, line width=1.35pt] (1.52,0) -- (1.72,0);
+    \node[right=1pt] at (1.72,0) {$N_3(x)$};
+
+    \draw[cF, line width=2.2pt] (2.28,0) -- (2.48,0);
+    \node[right=1pt] at (2.48,0) {$f(x)$};
+
+    \draw[cApprox, line width=2.2pt] (2.94,0) -- (3.14,0);
+    \node[right=1pt] at (3.14,0) {$\sum_i f(x_i) N_i(x)$};
+  \end{scope}
+\end{tikzpicture}

@@ -1,0 +1,166 @@
+\chapter{弱形式的离散化}
+\label{ch:discretization-of-weak-forms}
+
+在本章中，我们将在空间与时间两个维度上对动量守恒方程的弱形式（仍暂时略去体积力）进行离散化，从而推导出\cref{ch:discrete-space-and-time} 中所引入的离散代数方程组。
+
+我们首先考察某一特定离散时刻 $t = t^n$。由动量守恒方程的弱形式（\cref{eq:lec16:weakform_lagrangian}）可知，对任意检验函数 $\vect{Q}^n(\vX)$，有：
+\begin{equation}
+  \label{eq:lec17:weakform_lagrangian_tn}
+  \begin{aligned}
+    &\int_{\Omega^0} R^0(\vX) Q^n_i(\vX) A^n_i(\vX) \dd\vX \\
+    ={}& \int_{\partial\Omega^0} Q^n_i(\vX) T^n_i(\vX) \dd s(\vX) - \int_{\Omega^0} Q^n_{i,j}(\vX) P^n_{ij}(\vX) \dd\vX,
+  \end{aligned}
+\end{equation}
+其中上标 $n$ 表示在时刻 $t = t^n$ 处度量的物理量（且 $R^0(\vX) = R(\vX, 0)$）。在该方程中：
+\begin{itemize}
+  \item 参考质量密度 $R$ 与边界面力 $\vect{T}$ 由仿真问题的设定给出；
+  \item 第一类 Piola-Kirchhoff 应力 $\mP$ 可由自由度 $\vx$ 通过本构定律计算得到；
+  \item 加速度 $\vect{A} = \ppdv{\vx}{t}$ 是 $\vx$ 关于时间的二阶偏导数；
+  \item $\vect{Q}$ 为任意选取的检验向量场。
+\end{itemize}
+
+\section{离散空间}
+\label{sec:ch17-discrete-space}
+
+为了对弱形式中的各个积分进行数值求值，第一步是对连续光滑的向量场 $\vx$ 与 $\vect{Q}$ 进行空间离散化，使它们能够由有限个空间采样点配合相应的\term{插值函数}{interpolation functions}（又称\term{形函数}{shape functions}）来表示。
+
+\begin{example}[一维函数插值]
+  \label{exp:lec17:1d_interpolation}
+  在一维空间中，为了利用三个采样点 $x_1 = 1$、$x_2 = 2$、$x_3 = 3$ 近似函数 $f(x)$（见\cref{fig:lec17:1d_interpolation}），我们可以使用分段线性插值函数 $N_i(x) = 1 - \abs{x - x_i}$\footnote{如\cref{fig:lec17:1d_interpolation} 所示，每个帽状插值函数 $N_i(x)$ 具有紧支集 $[x_i - 1, x_i + 1]$，在该区间外取值为 $0$，即完整表达式为 $N_i(x) = \max(0,\, 1 - \abs{x - x_i})$。}，从而构造插值近似 $f(x) \approx \sum_i f(x_i) N_i(x)$。
+
+  \begin{center}
+    \resizebox{0.82\textwidth}{!}{\input{figures/ch17/shapeFun1D.tikz}}
+    \captionof{figure}[一维分段线性函数插值]{\textbf{一维分段线性函数插值。}借助插值函数 $N_1(x)$、$N_2(x)$、$N_3(x)$ 与采样点 $x_1 = 1$、$x_2 = 2$、$x_3 = 3$，连续函数 $f(x)$ 可被近似为 $\sum_i f(x_i) N_i(x)$。}
+    \label{fig:lec17:1d_interpolation}
+  \end{center}
+\end{example}
+
+给定仿真域内一组以指标 $a$ 或 $b$ 编号的采样点，我们可以将检验函数 $\vect{Q}$ 与位置自由度场 $\vx$ 的第 $i$ 个分量近似表示为：
+\[
+  \begin{aligned}
+    Q_i(\vX, t^n) &\approx \sum_a Q_{a|i}(t^n) N_a(\vX) = \sum_a Q^n_{a|i} N_a(\vX), \\
+    x_i(\vX, t^n) &\approx \sum_b x_{b|i}(t^n) N_b(\vX) = \sum_b x^n_{b|i} N_b(\vX),
+  \end{aligned}
+\]
+其中 $Q^n_{a|i} = Q_{a|i}(t^n)$ 表示检验函数 $\vect{Q}$ 在时刻 $t^n$、采样点 $a$ 处求值的第 $i$ 维分量，而 $N_a(\vX) : \Omega^0 \to \R$ 是采样点 $a$ 处的空间插值函数。按同样的方式，加速度场也可离散展开为：
+\begin{equation}
+  \label{eq:lec17:spatial_discretization}
+  A_i(\vX, t^n) \approx \sum_b A_{b|i}(t^n) N_b(\vX) = \sum_b A^n_{b|i} N_b(\vX).
+\end{equation}
+将上述空间离散表达式代入弱形式（\cref{eq:lec17:weakform_lagrangian_tn}），并沿用爱因斯坦指标求和记号，可得：
+\[
+  \begin{aligned}
+    &\int_{\Omega^0} R(\vX, 0) Q^n_{a|i} N_a(\vX) A^n_{b|i} N_b(\vX) \dd\vX \\
+    ={}& \int_{\partial\Omega^0} Q^n_{a|i} N_a(\vX) T_i(\vX, t^n) \dd s(\vX) \\
+    &- \int_{\Omega^0} Q^n_{a|i} N_{a,j}(\vX) P_{ij}(\vX, t^n) \dd\vX.
+  \end{aligned}
+\]
+观察方程左端可以发现，节点采样值 $Q^n_{a|i}$ 与 $A^n_{b|i}$ 实际上与积分变量 $\vX$ 无关，因此可将它们移出积分号外，得到：
+\[
+  \begin{aligned}
+    M_{ab} Q^n_{a|i} A^n_{b|i}
+    ={}& \int_{\partial\Omega^0} Q^n_{a|i} N_a(\vX) T_i(\vX, t^n) \dd s(\vX) \\
+    &- \int_{\Omega^0} Q^n_{a|i} N_{a,j}(\vX) P_{ij}(\vX, t^n) \dd\vX,
+  \end{aligned}
+\]
+其中
+\begin{equation}
+  \label{eq:lec17:mass_matrix}
+  M_{ab} = \int_{\Omega^0} R(\vX, 0) N_a(\vX) N_b(\vX) \dd\vX
+\end{equation}
+即为\term{一致质量矩阵}{consistent mass matrix}（简称质量矩阵）的元素。
+
+\begin{remark}[质量矩阵的性质]
+  \label{rem:lec17:mass_matrix}
+  由\cref{eq:lec17:mass_matrix} 定义的质量矩阵 $M$ 是对称半正定矩阵，因为它可以表示为：
+  \[
+    M = \int_{\Omega^0} B B\T \dd\vX,
+  \]
+  其中向量 $B$ 的分量为 $B_i = \sqrt{R(\vX, 0)}\, N_i(\vX)$。因此，对任意实向量 $z$，恒有：
+  \[
+    z\T M z = \int_{\Omega^0} (z\T B)^2 \dd\vX \ge 0.
+  \]
+  在实际计算中，该一致质量矩阵有时可能是奇异的。为解决这一问题，我们通常采用\term{质量集中}{mass lumping}策略，将质量矩阵近似为对角正定形式。具体做法是对每一行元素求和并集中到对角元上：
+  \[
+    M^{\mathrm{lump}}_{ab} = \delta_{ab} \sum_c M_{ac}.
+  \]
+\end{remark}
+
+经过空间离散后，记采样点总数为 $n$，在假定各插值函数相互正交（或线性无关）的前提下，弱形式（\cref{eq:lec17:weakform_lagrangian_tn}）的解被限制在 $d$ 个 $n$ 维函数子空间之内。这意味着原连续弱形式可能存在落在我们所构造的有限维解空间之外的连续真解；在这种情况下，我们只能基于所选定的采样点与插值函数给出原问题的一个近似解。
+
+\begin{definition}[正交函数]
+  \label{def:lec17:orthogonal_functions}
+  类似于两个向量 $\va$ 与 $\vect{b}$ 的正交性定义为 $\va\T \vect{b} = 0$，两个函数 $f(x)$ 与 $g(x)$ 的\term{正交性}{orthogonality}定义为：
+  \[
+    \int f(x) g(x) \dd x = 0.
+  \]
+  正如一组基向量可以张成一个有限维向量空间，正交函数族也可以构成无穷维函数空间的基。从概念上看，上述乘积积分正是向量点积在函数空间中的模拟与推广。
+\end{definition}
+
+正因如此，为了生成足以解出全部未知量的代数方程组，任意检验函数 $\vect{Q}$ 并不需要取遍所有可能的函数形式去产生无穷多个方程；相反，我们只需生成一组能够张成整个有限维解空间的有限方程集合即可。因此，令 $\hat{a}$ 依次遍历所有采样点，并令 $\hat{i} = 1, 2, \dots, d$，我们可以依次指派检验函数采样值为：
+\[
+  Q^n_{a|i} =
+  \begin{cases}
+    1, & a = \hat{a} \ \text{且}\ i = \hat{i}, \\
+    0, & \text{其他情形},
+  \end{cases}
+\]
+从而获得如下 $nd$ 个标量方程：
+\begin{equation}
+  \label{eq:lec17:test_func_chosen}
+  \begin{aligned}
+    M_{\hat{a}b} A^n_{b|\hat{i}}
+    ={}& \int_{\partial\Omega^0} N_{\hat{a}}(\vX) T_{\hat{i}}(\vX, t^n) \dd s(\vX) \\
+    &- \int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd\vX.
+  \end{aligned}
+\end{equation}
+该系统共含 $nd$ 个未知量与 $nd$ 个方程，使我们向最终的全离散形式迈进了一大步。
+
+\cref{eq:lec17:test_func_chosen} 右端的两个空间积分既可以解析求值，也可以采用数值求积法则（quadrature rules）近似计算，具体取决于插值函数的选取方式；我们将在后续章节中详细探讨这些积分的计算方法。
+
+\section{离散时间}
+\label{sec:ch17-discrete-time}
+
+时间维度的离散化将加速度 $\vect{A}$ 与系统的位置自由度（DOF）$\vx$ 联系起来。在连续时间设定下，有 $\vect{A}(\vX, t) = \ppdv{\vx}{t}(\vX, t)$。现在，按照\cref{ch:discrete-space-and-time} 的做法，我们将时间轴划分为一系列小时间步 $t^0, t^1, \dots, t^n, \dots$；借助有限差分公式，便能方便地将 $\vect{A}$ 用 $\vx$ 表示出来。
+
+例如，采用后向欧拉法时：
+\[
+  \begin{aligned}
+    \vect{A}^n(\vX) &= \frac{\vect{V}^n(\vX) - \vect{V}^{n-1}(\vX)}{t^n - t^{n-1}}, \\
+    \vect{V}^n(\vX) &= \frac{\vx^n(\vX) - \vx^{n-1}(\vX)}{t^n - t^{n-1}},
+  \end{aligned}
+\]
+整理可得：
+\[
+  \vect{A}^n(\vX) = \frac{\vx^n(\vX) - \bigl(\vx^{n-1}(\vX) + \dt\,\vect{V}^{n-1}(\vX)\bigr)}{\dt^2},
+\]
+其中 $\dt = t^n - t^{n-1}$ 为时间步长。在各采样点上将该差分关系代入\cref{eq:lec17:test_func_chosen}，即得：
+\begin{equation}
+  \label{eq:lec17:BE}
+  \begin{aligned}
+    M_{\hat{a}b} \frac{x^n_{b|\hat{i}} - \bigl(x^{n-1}_{b|\hat{i}} + \dt\, V^{n-1}_{b|\hat{i}}\bigr)}{\dt^2}
+    ={}& \int_{\partial\Omega^0} N_{\hat{a}}(\vX) T_{\hat{i}}(\vX, t^n) \dd s(\vX) \\
+    &- \int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd\vX.
+  \end{aligned}
+\end{equation}
+
+随后，实施质量集中并假设零面力边界条件（即 $\vect{T}(\vX, t) = \vzero$），再将时间步上标平移一步（以 $n+1$ 表示当前待求时间步），我们最终看到：\cref{eq:lec17:BE} 恰好就是\cref{ch:discrete-space-and-time}（见\cref{eq:lec1:system_IE}）中后向欧拉时间积分离散方程组的第 $(\hat{a}d + \hat{i})$ 行：
+\[
+  M\bigl(\xnp - (\xn + \dt \veln)\bigr) - \dt^2 f(\xnp) = 0,
+\]
+其中弹性内力向量 $f(x)$ 的各分量由计算如下积分得到：
+\[
+  -\int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t) \dd\vX,
+\]
+该积分的具体离散求值将在第五部分（\cref{ch:linear-finite-elements}）中详细讨论。
+
+\section{小结}
+\label{sec:ch17-summary}
+
+本章在空间与时间两个维度上对动量守恒弱形式进行了离散化，最终导出了\cref{ch:discrete-space-and-time} 所引入的后向欧拉时间积分离散方程组：
+\begin{itemize}
+  \item \textbf{空间离散化}：在求解域内采样有限个离散点，将其位移（或位置）作为仿真的自由度（DOF）。借助与每个自由度关联的插值函数，可以近似求解域内任意点处的位移，从而将弱形式的解限制在由相互正交（或线性无关）的插值函数张成的 $d$ 个 $n$ 维函数空间内（其中 $n$ 为采样点个数）。在此基础上，通过恰当指派检验函数 $\vect{Q}$，即可生成 $nd$ 个代数方程用以求解全部 $nd$ 个未知量。
+  \item \textbf{时间离散化}：时间离散通过特定的时间积分差分规则将加速度 $\vect{A}$ 与自由度 $\vx$ 关联起来；结合质量集中与零面力边界条件假设，即可最终推导出全离散代数方程组。关于插值函数的具体单元积分将在第五部分有限元方法章节中介绍。
+\end{itemize}
+
+在下一章中，我们将在连续介质设定下进一步讨论一般边界条件与摩擦接触的完整表述。

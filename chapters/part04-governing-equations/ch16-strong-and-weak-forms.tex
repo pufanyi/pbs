@@ -1,0 +1,203 @@
+\chapter{强形式与弱形式}
+\label{ch:strong-and-weak-forms}
+
+固体仿真中所采用的更新规则（参见\cref{eq:lec1:updateRule_implicit}）以及相应的优化问题（参见\cref{eq:lec2:optimization_IE}），均是通过对连续形式的守恒律——即系统的\term{控制方程}{governing equations}——进行离散化推导而来的。本章将系统探讨这些守恒律的\term{强形式}{strong form}与\term{弱形式}{weak form}的推导过程；随后在下一章中，我们将进一步讨论它们在时间与空间上的离散化方法，为构建最终求解的离散数值问题奠定基础。
+
+本研究赖以建立的基本控制方程是\term{质量守恒}{conservation of mass}与\term{动量守恒}{conservation of momentum}（即牛顿第二定律）。我们先在下方概述这组方程的具体形式，随后在本章后续各节中展开详细推导。
+
+\begin{definition}[强形式]
+  \label{def:lec16:strong_form}
+  记定义在物质坐标 $\vX$ 上的速度场为 $\vect{V}(\vX, t) = \pdv{\phi(\vX, t)}{t} = \pdv{\vx(\vX, t)}{t}$，连续介质控制方程的强形式为~\cite{gonzalez2008first}：
+  \[
+    \begin{aligned}
+      R(\vX, t) J(\vX, t) &= R(\vX, 0), &\quad &\text{（质量守恒）} \\
+      R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) &= \grad^{\vX} \cdot \mP(\vX, t) + R(\vX, 0)\vg, &\quad &\text{（动量守恒）}
+    \end{aligned}
+  \]
+  其中 $\vX \in \Omega_0$ 且 $t \ge 0$。式中 $R$ 为质量密度，$J(\vX, t) = \det\mF(\vX, t)$，$\mP$ 为\term{第一类 Piola-Kirchhoff 应力}{first Piola-Kirchhoff stress}，$\vg$ 为恒定的重力加速度。注意到初始时刻 $J(\vX, 0) = 1$，因此质量守恒方程也可等价地写为：
+  \[
+    \pdv{}{t}\bigl(R(\vX, t) J(\vX, t)\bigr) = 0.
+  \]
+\end{definition}
+
+上述方程首先以强形式给出。在本章中，我们还将推导力平衡方程（即动量守恒方程）的等价弱形式。弱形式借助积分表达式重新表述守恒律，这对于后续利用有限元方法（FEM）推导控制方程在时间与空间上的离散格式至关重要。
+
+\section{质量守恒}
+\label{sec:ch16-mass-conservation}
+
+我们可以将质量密度 $R(\vX, t)$ 自然地定义在参考物质空间域 $\Omega^0$ 上：
+\begin{equation}
+  \label{eq:lec16:mass_def}
+  R(\vX, t) = \lim_{\epsilon \to 0^+} \frac{\operatorname{mass}(B^t_\epsilon)}{\operatorname{volume}(B^t_\epsilon)} = \lim_{\epsilon \to 0^+} \frac{\operatorname{mass}(B^t_\epsilon)}{\int_{B^t_\epsilon} \dd\vx},
+\end{equation}
+其中 $B^0_\epsilon$ 表示 $\Omega^0$ 中围绕任意物质点 $\vX \in \Omega^0$、半径为 $\epsilon$ 的球邻域，而 $B^t_\epsilon$ 则是 $B^0_\epsilon$ 在 $t$ 时刻运动至世界空间后的对应区域。由于区域质量 $\operatorname{mass}(B^t_\epsilon)$ 是可测量的物理量，这一定义十分自然。据此，质量守恒可以表述为：
+\begin{equation}
+  \label{eq:lec16:mass_conservation}
+  \operatorname{mass}(B^t_\epsilon) = \operatorname{mass}(B^0_\epsilon), \qquad \forall\ B^0_\epsilon \subset \Omega^0 \ \text{且}\ t \ge 0.
+\end{equation}
+
+通过积分变量替换，有 $\int_{B^t_\epsilon} \dd\vx = \int_{B^0_\epsilon} J(\vX, t) \dd\vX$，因此\cref{eq:lec16:mass_def} 变为：
+\begin{equation}
+  \label{eq:lec16:R_X_t_formula}
+  R(\vX, t) = \lim_{\epsilon \to 0^+} \frac{\operatorname{mass}(B^t_\epsilon)}{\int_{B^0_\epsilon} J(\vX, t) \dd\vX};
+\end{equation}
+又由于 $J(\vX, 0) = 1$，在 $t = 0$ 时即有：
+\begin{equation}
+  \label{eq:lec16:R_X_0_formula}
+  R(\vX, 0) = \lim_{\epsilon \to 0^+} \frac{\operatorname{mass}(B^0_\epsilon)}{\int_{B^0_\epsilon} \dd\vX}.
+\end{equation}
+联立\cref{eq:lec16:mass_conservation}、\cref{eq:lec16:R_X_t_formula} 与\cref{eq:lec16:R_X_0_formula}，即可将质量守恒表示为如下积分形式：
+\[
+  \int_{B^0_\epsilon} R(\vX, t) J(\vX, t) \dd\vX = \int_{B^0_\epsilon} R(\vX, 0) \dd\vX, \qquad \forall\ B^0_\epsilon \subset \Omega^0 \ \text{且}\ t \ge 0.
+\]
+该式的物理意义非常明确：$B^t_\epsilon$ 内的质量（表示为质量密度的积分）不随时间变化。集合 $B^t_\epsilon$ 始终对应于 $t$ 时刻的同一部分物质；随着流动与形变的演进，这部分物质在世界空间中所占据的体积可能会变大或变小，但集合内所包含的物质总量（即质量）始终保持不变。由于 $B^0_\epsilon$ 是任意选取的，被积函数必然逐点相等，即：
+\[
+  R(\vX, t) J(\vX, t) = R(\vX, 0), \qquad \forall\ \vX \in \Omega^0 \ \text{且}\ t \ge 0.
+\]
+
+\begin{remark}[拉格朗日视角与欧拉视角]
+  \label{rem:lec16:lag_and_aug}
+  在直接基于参考物质空间 $\Omega^0$ 对材料进行离散与追踪的仿真方法中，质量守恒是天然自动满足的。例如，在我们的有限元方法（FEM）仿真器中，$\Omega^0$ 被剖分为若干三角形单元；在整个仿真过程中，无论发生何种程度的形变，每个三角形的质量始终保持恒定。这类方法称为\term{拉格朗日方法}{Lagrangian method}。与之相对，\term{欧拉方法}{Eulerian methods}基于当前形变空间域 $\Omega^t$ 对物理量进行离散与演化推进，因此往往需要专门处理质量守恒问题。
+\end{remark}
+
+\section{动量守恒}
+\label{sec:ch16-momentum-conservation}
+
+在连续介质设定下，力可分为体积力（又称外力，例如重力）与表面力（又称内力，通常由应力产生，例如源于弹性的恢复力）。我们通过一个假定存在的\term{面力}{traction}（又称牵引力）场来定义基于应力的作用力。面力即单位面积上的作用力，由向量场 $\vect{T}(\cdot, \vect{N}, t) : \Omega^0 \to \R^d$ 表示，并由下式定义：
+\[
+  \operatorname{force}_S(B^0_\epsilon) = \int_{\partial B^0_\epsilon} \vect{T}\bigl(\vX, \vect{N}(\vX), t\bigr) \dd s(\vX),
+\]
+其中 $\vect{N}$ 表示物质空间中的单位外法向。这里，$\operatorname{force}_S(B^0_\epsilon)$ 表示位于边界 $\partial B^0_\epsilon$ 外侧的材料通过交界面对 $B^0_\epsilon$ 内部材料施加的净表面力；函数 $\vect{T}(\vX, \vect{N}, t)$ 则定量刻画了在物质点 $\vX$ 处，位于 $\vect{N}^+$ 一侧的材料对位于 $\vect{N}^-$ 一侧的材料所施加的单位参考面积（$d = 3$）或单位参考弧长（$d = 2$）上的力。
+
+可以证明，这一面力关系蕴含着存在一个应力张量场（即第一类 Piola-Kirchhoff 应力）$\mP(\cdot, t) : \Omega^0 \to \R^{d \times d}$，满足：
+\[
+  \vect{T}(\vX, \vect{N}, t) = \mP(\vX, t)\vect{N}.
+\]
+
+随后，在子区域 $B^0_\epsilon$ 上应用牛顿第二定律，即可将动量守恒表述为：对任意 $B^0_\epsilon \subset \Omega^0$ 及 $t \ge 0$，有
+\begin{equation}
+  \label{eq:lec16:conserve_momentum_pBeps}
+  \begin{aligned}
+    &\int_{B^0_\epsilon} R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) \dd\vX \\
+    ={}& \int_{\partial B^0_\epsilon} \mP(\vX, t)\vect{N}(\vX) \dd s(\vX) + \int_{B^0_\epsilon} R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t) \dd\vX,
+  \end{aligned}
+\end{equation}
+其中 $\vect{A}^{\mathrm{ext}}(\vX, t)$ 表示外力加速度场。
+
+应用\term{散度定理}{divergence theorem}，我们可以将\cref{eq:lec16:conserve_momentum_pBeps} 右端的边界积分转化为体积分，从而对任意 $B^0_\epsilon \subset \Omega^0$ 及 $t \ge 0$ 得到：
+\begin{equation}
+  \label{eq:lec16:conserve_momentum_Beps}
+  \begin{aligned}
+    &\int_{B^0_\epsilon} R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) \dd\vX \\
+    ={}& \int_{B^0_\epsilon} \grad^{\vX} \cdot \mP(\vX, t) \dd\vX + \int_{B^0_\epsilon} R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t) \dd\vX.
+  \end{aligned}
+\end{equation}
+
+\begin{definition}[向量场的散度定理]
+  \label{def:lec16:div_theorem}
+  对于定义在有界闭区域 $\Omega$ 上的向量值函数 $\vf(\vx) : \Omega \to \R^d$，设 $\vn(\vx)$ 为该区域边界 $\partial\Omega$ 上的单位外法向，则如下等式成立：
+  \[
+    \int_{\partial\Omega} \vf \cdot \vn \dd s(\vx) = \int_{\Omega} \divg \vf \dd\vx.
+  \]
+  散度定理使我们能够在边界积分与体积分之间方便地相互转换。
+\end{definition}
+
+在此处，散度算子 $\grad^{\vX} \cdot$ 独立地作用于矩阵 $\mP$ 的每一个行向量，结果为一个列向量：$(\grad^{\vX} \cdot \mP)_i = \sum_j P_{ij,j}$。由于\cref{eq:lec16:conserve_momentum_Beps} 同样对任意子区域 $B^0_\epsilon$ 均成立，去掉积分号便得到力平衡方程（动量守恒方程）的强形式：
+\begin{equation}
+  \label{eq:lec16:momentum_conserve_derived}
+  \begin{aligned}
+    R(\vX, 0) \pdv{\vect{V}}{t}(\vX, t) &= \grad^{\vX} \cdot \mP(\vX, t) + R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t), \\
+    &\forall\ \vX \in \Omega^0 \ \text{且}\ t \ge 0.
+  \end{aligned}
+\end{equation}
+
+\begin{remark}[固体仿真中的动量守恒]
+  \label{rem:lec16:conserv_momentum}
+  动量守恒是我们用来仿真可变形固体的核心控制方程。如前文所述，加速度 $\pdv{\vect{V}}{t}(\vX, t)$ 与内力密度 $\grad^{\vX} \cdot \mP(\vX, t)$ 都可以用世界空间坐标 $\vx$ 来描述。在其余相关物理量确定之后，我们便按时间步逐步递增求解 $\vx$，从而获得固体的动态运动过程。
+\end{remark}
+
+\section{弱形式}
+\label{sec:ch16-weak-form}
+
+首先，由于外力项 $R(\vX, 0)\vect{A}^{\mathrm{ext}}(\vX, t)$ 在形式上与方程左端的动量时间导数项非常相似，为了简化推导，我们在本节推导过程中暂时将其略去。随后，取任意\term{检验函数}{test function} $\vect{Q}(\cdot, t) : \Omega^0 \to \R^d$，将其与\cref{eq:lec16:momentum_conserve_derived} 两端做向量点积并在整个参考域 $\Omega^0$ 上积分，即可生成弱形式：
+\begin{equation}
+  \label{eq:lec16:weak_form}
+  \begin{aligned}
+    &\int_{\Omega^0} R(\vX, 0) \vect{Q}(\vX, t) \cdot \vect{A}(\vX, t) \dd\vX \\
+    ={}& \int_{\Omega^0} \vect{Q}(\vX, t) \cdot \bigl(\grad^{\vX} \cdot \mP(\vX, t)\bigr) \dd\vX, \\
+    &\forall\ \vect{Q}(\cdot, t) : \Omega^0 \to \R^d \ \text{且}\ t \ge 0.
+  \end{aligned}
+\end{equation}
+这里我们记加速度为 $\vect{A}(\vX, t) = \pdv{\vect{V}}{t}(\vX, t)$。在不深入有限元数学分析细节的前提下，我们可以指出：由于\cref{eq:lec16:weak_form} 必须对\emph{任意}检验函数 $\vect{Q}(\cdot, t)$ 恒成立，弱形式与强形式在实质上是等价的，求解弱形式能够为我们提供原问题的一个精度足够好的解。
+
+引入\term{指标记号}{index notation}：记 $A_i$ 为向量值函数 $\vect{A} : \Omega^0 \to \R^d$ 的第 $i$ 个分量，并记逗号下标 $A_{i,j} = \pdv{A_i}{X_j}$，则\cref{eq:lec16:weak_form} 可改写为：
+\begin{equation}
+  \label{eq:lec16:weak_form_index}
+  \begin{aligned}
+    &\int_{\Omega^0} R(\vX, 0) \sum_i Q_i(\vX, t) A_i(\vX, t) \dd\vX \\
+    ={}& \int_{\Omega^0} \sum_i Q_i(\vX, t) \sum_j P_{ij,j}(\vX, t) \dd\vX.
+  \end{aligned}
+\end{equation}
+如果进一步省略求和号，约定同一项中重复出现的下标自动代表对该下标遍历求和——这就是著名的\term{爱因斯坦求和约定}{Einstein notation}——我们得到：
+\begin{equation}
+  \label{eq:lec16:weak_form_index_nosum}
+  \int_{\Omega^0} R(\vX, 0) Q_i(\vX, t) A_i(\vX, t) \dd\vX = \int_{\Omega^0} Q_i(\vX, t) P_{ij,j}(\vX, t) \dd\vX.
+\end{equation}
+现在对\cref{eq:lec16:weak_form_index_nosum} 的右端应用\term{分部积分}{Integration By Parts}（记 $\vect{P}_i$ 为 $\mP$ 的第 $i$ 个行向量），可将上式改写为：
+\begin{equation}
+  \label{eq:lec16:weak_form_index_IBP}
+  \begin{aligned}
+    &\int_{\Omega^0} R(\vX, 0) Q_i(\vX, t) A_i(\vX, t) \dd\vX \\
+    ={}& \int_{\Omega^0} \Bigl(\divg\bigl(Q_i(\vX, t)\vect{P}_i(\vX, t)\bigr) - \grad Q_i(\vX, t) \cdot \vect{P}_i(\vX, t)\Bigr) \dd\vX \\
+    ={}& \int_{\Omega^0} \Bigl(\bigl(Q_i(\vX, t) P_{ij}(\vX, t)\bigr)_{,j} - Q_{i,j}(\vX, t) P_{ij}(\vX, t)\Bigr) \dd\vX.
+  \end{aligned}
+\end{equation}
+
+\begin{definition}[分部积分]
+  \label{def:lec16:integration_by_parts}
+  对于标量值函数 $u(\vx)$ 与向量值函数（向量场）$\vect{V}(\vx)$，散度的乘积求导法则表明：
+  \[
+    \divg\bigl(u(\vx)\vect{V}(\vx)\bigr) = u(\vx)\divg\vect{V}(\vx) + \grad u(\vx) \cdot \vect{V}(\vx).
+  \]
+  在区域 $\Omega$ 上对等式两端同时积分，即得：
+  \[
+    \begin{aligned}
+      \int_{\Omega} \divg\bigl(u(\vx)\vect{V}(\vx)\bigr) \dd\vx
+      ={}& \int_{\Omega} u(\vx)\divg\vect{V}(\vx) \dd\vx \\
+      &+ \int_{\Omega} \grad u(\vx) \cdot \vect{V}(\vx) \dd\vx.
+    \end{aligned}
+  \]
+\end{definition}
+
+随后，对\cref{eq:lec16:weak_form_index_IBP} 右端的第一部分进一步应用散度定理（\cref{def:lec16:div_theorem}），可得：
+\begin{equation}
+  \label{eq:lec16:weak_form_index_final}
+  \begin{aligned}
+    \int_{\Omega^0} R(\vX, 0) Q_i(\vX, t) A_i(\vX, t) \dd\vX
+    ={}& \int_{\partial\Omega^0} Q_i(\vX, t) P_{ij}(\vX, t) N_j(\vX) \dd s(\vX) \\
+    &- \int_{\Omega^0} Q_{i,j}(\vX, t) P_{ij}(\vX, t) \dd\vX.
+  \end{aligned}
+\end{equation}
+边界上的物理量 $P_{ij} N_j$ 将由边界条件指定。令 $\vect{T}(\vX, t)$ 表示单位参考面积上的边界作用力（即面力），其分量满足 $T_i = P_{ij} N_j$，则动量守恒蕴含着对任意检验函数 $\vect{Q}(\cdot, t) : \Omega^0 \to \R^d$ 均有：
+\begin{equation}
+  \label{eq:lec16:weakform_lagrangian}
+  \begin{aligned}
+    &\int_{\Omega^0} R(\vX, 0) Q_i(\vX, t) A_i(\vX, t) \dd\vX \\
+    ={}& \int_{\partial\Omega^0} Q_i(\vX, t) T_i(\vX, t) \dd s(\vX) - \int_{\Omega^0} Q_{i,j}(\vX, t) P_{ij}(\vX, t) \dd\vX.
+  \end{aligned}
+\end{equation}
+这就是在参考物质空间 $\Omega^0$ 中写出的动量守恒弱形式。
+
+\begin{remark}[为何采用弱形式]
+  \label{rem:lec16:why_weak_form}
+  在固体有限元方法（FEM）中，动量守恒之所以采用弱形式表述而非直接离散强形式，是因为弱形式具备一系列独特优势。强形式要求位移场及其导数在整个求解域上均连续可微，而在涉及复杂几何形态或材料属性不连续的实际场景中，这一高阶光滑性要求极难满足。相比之下，弱形式仅要求位移场本身连续，放宽了对导数连续性的苛刻要求。这使得弱形式更能适应非规则网格几何，也更便于引入各类边界条件及处理界面问题。此外，弱形式基于积分的表述方式降低了对局部几何或网格不规则性的敏感度，在固体力学数值计算中更加稳定与稳健。因此，尽管强形式给出了物理定律最直观的逐点微分表达，但直接对其离散化难以适应有限元分析中典型的计算需求与几何复杂性。
+\end{remark}
+
+\section{小结}
+\label{sec:ch16-summary}
+
+本章围绕仿真域内的无穷小微元区域，推导了质量守恒与动量守恒这两大基本控制方程的强形式，其中借助散度定理将动量守恒方程中的面积分转化为体积分是导出微分形式的关键步骤。
+
+对于有限元固体仿真这类基于参考物质空间 $\Omega^0$ 离散并追踪物理量的拉格朗日仿真方法而言，质量守恒是天然自动保持的。在此基础上，我们进一步推导了动量守恒方程的弱形式：将动量方程各项与任意检验函数做点积并在参考域上积分，结合分部积分与散度定理完成降阶转化。由于该积分方程必须对任意检验函数均成立，弱形式与强形式在实质上等价。
+
+在下一章中，我们将在时间与空间两个维度上对弱形式进行离散化，将连续控制方程进一步转化为前文案例研究中所求解的离散代数方程组。
