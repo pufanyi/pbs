@@ -1,0 +1,218 @@
+\chapter{摩擦接触}
+\label{ch:frictional-contact}
+
+从宏观视角看，接触力不仅包含阻止几何穿透的法向排斥力，还包含抑制接触界面剪切相对运动的切向摩擦力。如果在微观尺度下观察，绝大多数固体表面都并非绝对光滑，而是布满了参差不齐的微凸体锯齿；宏观摩擦力本质上正源于阻止这些微观锯齿相互穿透的法向阻挡力。本章将介绍经典的库仑摩擦模型，并引入光滑近似与时间离散策略，使其能够无缝融入基于优化的时间积分器框架。
+
+\section{动静摩擦的光滑过渡}
+\label{sec:ch09-smooth-transition}
+
+为了对摩擦接触进行建模，我们可以为每一对处于激活状态的接触点对 $k$ 引入局部摩擦力 $F_k$。在当前系统状态 $\{x, v\}$ 下，设仿真节点总数为 $m$，空间维数为 $d$，可为第 $k$ 对接触点构造方向一致的切向滑移投影算子 $T_k(x) \in \R^{dm \times d}$，使得
+\[
+  \vv_k = T_k(x)\T v \in \R^d
+\]
+给出局部切向相对滑移速度，且 $\vv_k$ 与接触点处沿距离梯度方向的单位法向量 $\vn_k(x)$ 严格正交。
+
+\begin{example}[球面上滑动的质点]
+  \label{exp:lec9:particle_sphere_contact}
+  考虑一个速度为 $\vv_p \in \R^3$ 的质点在平动速度为 $\vv_s \in \R^3$（无旋转）的球体表面上滑动。该接触点处的切向相对滑移速度 $\vv_k$ 可由法向投影剔除得到：
+  \[
+    \vv_k = (\vv_p - \vv_s) - \bigl(\vn_k \cdot (\vv_p - \vv_s)\bigr)\vn_k = (\mI_3 - \vn_k \vn_k\T)(\vv_p - \vv_s).
+  \]
+  若将质点与球体的速度堆叠为系统全局速度向量 $v = [\vv_p\T,\ \vv_s\T]\T \in \R^6$，则切向算子 $T_k(x)$ 可简洁地写为：
+  \[
+    T_k(x) =
+    \begin{bmatrix}
+      \mI_3 - \vn_k(x)\vn_k(x)\T \\
+      \vn_k(x)\vn_k(x)\T - \mI_3
+    \end{bmatrix} \in \R^{6 \times 3}.
+  \]
+  对于网格与网格接触等更一般的情形，$T_k$ 的形式仅在“第 $k$ 对接触点的相对速度如何由相关仿真节点的速度插值组合而成”这一映射系数上有所区别。
+\end{example}
+
+根据最大耗散原理（在库仑摩擦圆盘约束下使能量耗散率最大化），摩擦力可通过如下变分形式定义（见\cref{fig:lec9:friction_illustration}）：
+\begin{equation}
+  \label{eq:frictionForceDef}
+  F_k(x) = T_k(x)\, \argmin_{\vect{\beta} \in \R^d} \vect{\beta}\T \vv_k \quad \text{s.t.} \quad \norm{\vect{\beta}} \le \mu \lambda_k \ \text{且}\ \vect{\beta} \cdot \vn_k = 0,
+\end{equation}
+其中 $\lambda_k = -w_k \pdv{b}{d_k}$ 为法向接触力大小，$\mu$ 为局部摩擦系数。该变分定义等价于显式关系：
+\begin{equation}
+  \label{eq:smooth-frict}
+  F_k(x) = -\mu \lambda_k T_k(x)\, f(\norm{\vv_k})\, \vect{s}(\vv_k),
+\end{equation}
+其中方向函数 $\vect{s}(\vv_k)$ 在 $\norm{\vv_k} > 0$ 时取单位滑移方向 $\frac{\vv_k}{\norm{\vv_k}}$，而在静止状态 $\norm{\vv_k} = 0$ 时可取与 $\vn_k$ 正交的任意单位向量；此外，摩擦幅值缩放函数 $f$ 关于 $\vv_k$ 同样是非光滑的：当 $\norm{\vv_k} > 0$（动摩擦）时恒有 $f(\norm{\vv_k}) = 1$，而当 $\norm{\vv_k} = 0$（静摩擦）时则取集合值 $f(\norm{\vv_k}) \in [0, 1]$。这种在零速度处的剧烈非光滑（多值阶跃）特性会严重拖慢甚至直接破坏基于梯度的优化算法的收敛性。
+
+\begin{figure}[htbp]
+  \centering
+  \input{figures/ch09/friction_illustration.tikz}
+  \caption[球面上滑动质点的摩擦接触几何量示意]{\textbf{球面上滑动质点的摩擦接触几何量示意。}展示了质点在球面上滑动时的切平面算子 $T_k$、切向相对速度 $\vv_k$、外法向 $\vn_k$ 以及受库仑摩擦圆盘约束的摩擦力 $F_k$。}
+  \label{fig:lec9:friction_illustration}
+\end{figure}
+
+\begin{remark}[法向接触力大小]
+  \label{rm:lec9:contact_force_magnitude}
+  之所以有法向接触力大小 $\lambda_k = -w_k \pdv{b}{d_k}$，是因为在接触点 $k$ 处，障碍势能产生的接触排斥力向量为 $-w_k \grad_{\vx_k} b\bigl(d_k(x)\bigr) = -w_k \pdv{b}{d_k} \grad_{\vx_k} d_k(x)$。由于障碍函数单调递减（$\pdv{b}{d_k} < 0$）且距离函数的梯度为单位法向量（$\norm{\grad_{\vx_k} d_k(x)} = 1$），取范数即得 $\lambda_k = \norm{-w_k \pdv{b}{d_k} \grad_{\vx_k} d_k(x)} = -w_k \pdv{b}{d_k}$。
+\end{remark}
+
+为了实现高效且稳定的优化求解，我们对动摩擦向静摩擦过渡处的速度-摩擦关系进行\term{磨光}{mollification}（光滑正则化），用光滑近似函数 $f_1$ 替换阶跃缩放函数 $f$。沿用 IPC 的构造，我们采用如下 $C^1$ 连续分段多项式磨光函数：
+\begin{equation}
+  \label{eq:fric_mollifier}
+  f_1(y) =
+  \begin{cases}
+    -\dfrac{y^2}{\epsilon_v^2} + \dfrac{2y}{\epsilon_v}, & y \in [0, \epsilon_v), \\[1.2ex]
+    1, & y \ge \epsilon_v,
+  \end{cases}
+\end{equation}
+该函数满足连接点导数连续条件 $f_1'(\epsilon_v) = 0$。其中参数 $\epsilon_v$（量纲为 $\mathrm{m/s}$）定义了静摩擦速度阈值界限：切向滑移速率低于 $\epsilon_v$ 的状态被视为准静摩擦区，从而以受控的有界近似误差实现动静摩擦之间的光滑过渡（见\cref{fig:lec9:friction_plot}）。
+
+\begin{figure}[htbp]
+  \centering
+  \input{figures/ch09/friction_clamping.tikz}
+  \caption[摩擦力与切向滑移速度的一维光滑化关系]{\textbf{摩擦力与切向滑移速度的一维光滑化关系。}随着速度阈值 $\epsilon_v$ 的减小，磨光后的摩擦本构曲线渐近逼近不连续的理想库仑摩擦模型。}
+  \label{fig:lec9:friction_plot}
+\end{figure}
+
+\section{半隐式离散}
+\label{sec:ch09-semi-implicit}
+
+即便完成了零速度附近的光滑化，将摩擦力整合进优化时间积分器仍面临另一项本质挑战：\textbf{摩擦力属于非保守耗散力}，一般不存在某个良定义的标量势能函数使其负梯度恰好等于全隐式摩擦力——换言之，全隐式摩擦力旋度非零、不可积（not integrable）。一旦缺乏对应的目标势能，回溯线搜索就失去了衡量下降的标量准则，优化过程的全局收敛性与无条件稳定性保证也将随之瓦解。
+
+事实上，一个力在离散时间步内是否对应于良定义的势能，在很大程度上取决于所采用的\textbf{时间离散格式}。举例而言，在显式时间积分中，任意力 $f$ 在当前步内均取上一时刻的常向量 $\fn$，它显然拥有良定义的线性势能 $-(\fn)\T x$。受此启发，我们可以通过更精巧的时间离散使摩擦力恢复可积性：如果将整个摩擦力完全显式化为常向量，势必会严格限制允许的时间步长；因此，我们只将导致不可积耦合的部分几何与法向力因子显式化，从而构造出\textbf{可积的半隐式摩擦力}（integrable semi-implicit friction force）。
+
+具体而言，遵循 IPC 的做法，在当前时间步的非线性优化过程中，我们将（仅用于计算摩擦力的）法向接触力大小 $\lambda$ 与切向投影算子 $T$ 冻结在上一时间步 $n$ 的状态值上：令 $\lambda^n = \lambda(\xn)$，$T^n = T(\xn)$。在这一半隐式滞后处理下，摩擦力便精确可积，其对应的\term{摩擦势能}{friction potential}为：
+\begin{equation}
+  \label{eq:lec9:fric_potential}
+  P_f(x) = \sum_{k} \mu \lambda_k^n\, f_0\bigl(\norm{\bar{\vv}_k \hat{h}}\bigr),
+\end{equation}
+其中 $\bar{\vv}_k = (T_k^n)\T v$，$\hat{h} I = (\partial v / \partial x)\inv$，标量原函数 $f_0(y)$ 定义为：
+\begin{equation}
+  \label{eq:lec9:f0}
+  f_0(y) =
+  \begin{cases}
+    -\dfrac{y^3}{3\epsilon_v^2 \hat{h}^2} + \dfrac{y^2}{\epsilon_v \hat{h}} + \dfrac{\epsilon_v \hat{h}}{3}, & y \in [0, \epsilon_v \hat{h}), \\[1.2ex]
+    y, & y \ge \epsilon_v \hat{h},
+  \end{cases}
+\end{equation}
+满足导数关系 $f_0'(y) = f_1(y / \hat{h})$。对于隐式欧拉法（$\hat{h} = h$）以及高阶后向差分格式（BDF）等绝大多数线性（多）步时间积分格式，$\hat{h}$ 都是时间步长 $h$ 的常数倍。
+
+将\cref{eq:lec9:fric_potential} 关于位置 $x$ 求负梯度，立得：
+\begin{equation}
+  \label{eq:lec9:fric_grad}
+  -\grad P_f(x) = -\sum_{k} \mu \lambda_k^n T_k^n\, f_1(\norm{\bar{\vv}_k})\, \vect{s}(\bar{\vv}_k),
+\end{equation}
+这正是将 $\lambda_k^n$ 与 $T_k^n$ 显式冻结、而将切向相对速度 $\bar{\vv}_k(x)$ 隐式求值的磨光库仑摩擦力的半隐式离散！进一步求导可得摩擦势能 $P_f(x)$ 的海森矩阵：
+\begin{equation}
+  \label{eq:lec9:fric_hess}
+  \grad^2 P_f(x) = \sum_{k} \mu \lambda_k^n T_k^n \left( \frac{f_1'(\norm{\bar{\vv}_k})\norm{\bar{\vv}_k} - f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}^3} \bar{\vv}_k \bar{\vv}_k\T + \frac{f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}} \mI_d \right) (T_k^n)\T \pdv{v}{x}.
+\end{equation}
+
+\begin{remark}[零相对滑移速度处的除零规避]
+  \label{rm:lec9:fric_grad_div0}
+  在摩擦梯度与海森矩阵表达式（\cref{eq:lec9:fric_grad} 与\allowbreak\cref{eq:lec9:fric_hess}）的分母中出现了 $\norm{\bar{\vv}_k}$；当接触点处没有相对滑移运动（$\norm{\bar{\vv}_k} = 0$）时，直接按原式求值会触发除以零错误。
+
+  为了在数值计算中彻底规避除零奇异性，对于摩擦梯度，注意单位方向 $\vect{s}(\bar{\vv}_k) = \bar{\vv}_k / \norm{\bar{\vv}_k}$，可先合并提取商式：
+  \begin{equation}
+    \label{eq:lec9:f1_term}
+    \frac{f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}} =
+    \begin{cases}
+      -\dfrac{\norm{\bar{\vv}_k}}{\epsilon_v^2} + \dfrac{2}{\epsilon_v}, & \norm{\bar{\vv}_k} \in [0, \epsilon_v), \\[1.2ex]
+      \dfrac{1}{\norm{\bar{\vv}_k}}, & \norm{\bar{\vv}_k} \ge \epsilon_v,
+    \end{cases}
+  \end{equation}
+  该分段表达式在 $\norm{\bar{\vv}_k} \ge 0$ 上处处良定义（在 $\norm{\bar{\vv}_k} = 0$ 处有限值为 $2/\epsilon_v$），从而在静止点 $\norm{\bar{\vv}_k} = 0$ 处自然有：
+  \[
+    -\grad P_{f,k}(x) = -\mu \lambda_k^n T_k^n \frac{f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}} \bar{\vv}_k = 0.
+  \]
+  同理，对于摩擦海森矩阵，合并提取标量因子：
+  \begin{equation}
+    \label{eq:lec9:hess_term}
+    \frac{f_1'(\norm{\bar{\vv}_k})\norm{\bar{\vv}_k} - f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}^2} =
+    \begin{cases}
+      -\dfrac{1}{\epsilon_v^2}, & \norm{\bar{\vv}_k} \in [0, \epsilon_v), \\[1.2ex]
+      -\dfrac{1}{\norm{\bar{\vv}_k}^2}, & \norm{\bar{\vv}_k} \ge \epsilon_v,
+    \end{cases}
+  \end{equation}
+  同样在全定义域上处处良定义；加之当 $\norm{\bar{\vv}_k} \to 0$ 时秩一项 $\bar{\vv}_k \bar{\vv}_k\T / \norm{\bar{\vv}_k} = \vzero$，故在 $\norm{\bar{\vv}_k} = 0$ 处海森矩阵退化为简洁的良定义形式：
+  \[
+    \grad^2 P_{f,k}(x) = \mu \lambda_k^n T_k^n \left( \frac{f_1(\norm{\bar{\vv}_k})}{\norm{\bar{\vv}_k}} \mI_d \right) (T_k^n)\T \pdv{v}{x} = \frac{2\mu \lambda_k^n}{\epsilon_v} T_k^n (T_k^n)\T \pdv{v}{x}.
+  \]
+\end{remark}
+
+\begin{remark}[与原始 IPC 论文表述的差异]
+  \label{rm:lec9:friction_variations}
+  本章对摩擦模型的表述在以下两处细节上与原始 IPC 论文~\cite{li2020incremental} 略有不同：
+  \begin{enumerate}
+    \item 本章直接以切向相对滑移速度 $\vv_k$（而非原始 IPC 中的切向相对滑移位移 $\vu_k = \hat{h}\vv_k$）作为磨光函数 $f_1(\cdot)$ 的自变量，因此本章的 $f_1(\cdot)$ 在分母上与原论文相差因子 $\hat{h}$（阈值直接采用物理速度 $\epsilon_v$ 而非位移 $\epsilon_u = \hat{h}\epsilon_v$）。当采用隐式欧拉以外的时间积分格式时，$\xnp - \xn \neq \hat{h}\velnp$，此时再将 $\vu_k = \hat{h}\vv_k$ 称为相对滑移位移不够贴切且容易引起混淆，直接基于速度表述更具一般性。
+    \item 本章没有引入二维局部切空间基底来降维表示相对滑移速度，因为在直接计算摩擦势能、梯度与海森矩阵时，使用全空间投影矩阵 $\mI_d - \vn_k \vn_k\T$ 构造 $T_k$ 同样简洁完备，无需显式构造切平面正交基。
+  \end{enumerate}
+\end{remark}
+
+\section{不动点迭代}
+\label{sec:ch09-fixed-point}
+
+如果希望求得法向力与切向方向同步隐式更新的\textbf{全隐式摩擦}（fully-implicit friction）解，可以在如下两个步骤之间交替迭代直至收敛（见\cref{alg:lec9:friction_iter}）：
+\begin{enumerate}
+  \item 在给定冻结参数 $\{\lambda, T\}$ 下求解非线性约束极小化子问题：
+  \begin{equation}
+    \label{eq:lec9:discretized_IP_withBandD}
+    \min_{x}\ E(x, \{\lambda, T\}) = \frac{1}{2}\norm{x - \xt^n}_M^2 + \dt^2 \bigl( P_e(x) + P_b(x) + P_f(x, \{\lambda, T\}) \bigr) \quad \text{s.t.} \quad A x = b;
+  \end{equation}
+  \item 根据新求出的位置构型更新法向接触力大小 $\lambda$ 与切向投影算子 $T$。
+\end{enumerate}
+
+\begin{algorithm}[H]
+  \caption{全隐式摩擦的不动点迭代（Fixed-Point Iteration for Fully-Implicit Friction）}
+  \label{alg:lec9:friction_iter}
+  \KwResult{$\xnp,\ \velnp$}
+  $x^j \leftarrow \xn$\;
+  $\{\lambda^j, T^j\} \leftarrow \mathrm{FrictionUpdate}(x^j)$\;
+  \While{$\norm{\bigl((\grad^2 E)\inv \grad E\bigr)(x^j, \{\lambda^j, T^j\})} > \epsilon$}{
+    $x^{j+1} \leftarrow \argmin_x E(x, \{\lambda^j, T^j\})$\;
+    $\{\lambda^{j+1}, T^{j+1}\} \leftarrow \mathrm{FrictionUpdate}(x^{j+1})$\;
+    $j \leftarrow j + 1$\;
+  }
+\end{algorithm}
+
+若记映射
+\[
+  \begin{aligned}
+    f_m(\{\lambda, T\}) &= \argmin_x E(x, \{\lambda, T\}), \\
+    f_u(x) &= \mathrm{FrictionUpdate}(x),
+  \end{aligned}
+\]
+则\cref{alg:lec9:friction_iter} 本质上就是寻找复合映射
+\[
+  (f_m \circ f_u)(x) \equiv f_m\bigl(f_u(x)\bigr)
+\]
+不动点的\term{不动点迭代}{fixed-point iteration}。
+
+\begin{definition}[不动点与不动点迭代]
+  \label{def:lec9:fixed_point_iterations}
+  称 $x$ 为映射 $f(\cdot)$ 的\term{不动点}{fixed point}，当且仅当
+  \[
+    x = f(x).
+  \]
+  \textbf{不动点迭代}从初始估计 $x^0$ 出发，通过反复执行更新格式
+  \[
+    x^{i+1} \leftarrow f(x^i)
+  \]
+  直至收敛，从而求取映射 $f(\cdot)$ 的不动点。
+\end{definition}
+
+由于一般不动点迭代仅在初始估计离真解足够近（且映射局部满足压缩性质）时才能保证收敛，外层交替迭代（\cref{alg:lec9:friction_iter}）在理论上同样需要较小的时间步长才能确保严格收敛到全隐式摩擦解。不过值得强调的是，哪怕只执行一次或有限次外层迭代，对于任意给定的 $\{\lambda^j, T^j\}$，内层极小化子问题（\cref{alg:lec9:friction_iter} 第~4~行）在任意大时间步长下依然严格具备全局收敛与无穿透保证！
+
+\begin{remark}[半隐式摩擦的实际视觉效果]
+  \label{rm:lec9:friction_visual_quality}
+  在实际图形学与工程动画应用中，即便在帧率级大时间步长下仅执行单次求解（即半隐式摩擦），通常也已经能够生成视觉质量极高且物理可信的摩擦交互效果；若应用场景对法向-切向耦合精度有更高要求，通常只需额外运行 $2 \sim 3$ 轮摩擦不动点外层迭代即可充分收敛。
+\end{remark}
+
+\section{小结}
+\label{sec:ch09-summary}
+
+本章介绍了经典的库仑摩擦模型：该模型在接触切空间中通过静摩擦与动摩擦力对界面剪切滑移运动施加非光滑阻尼。为了将库仑摩擦稳健地融入优化时间积分框架，我们分三步解决了其数值难题：
+\begin{itemize}
+  \item \textbf{光滑化动静过渡}：引入速度阈值 $\epsilon_v$ 与 $C^1$ 磨光函数 $f_1$，消除零相对速度处的多值阶跃奇异性，使摩擦力仅由节点速度自由度唯一、光滑地确定；
+  \item \textbf{可积的半隐式时间离散}：将法向接触力大小 $\lambda$ 与切向算子 $T$ 显式冻结在上一时间步，构造出严格可积的半隐式摩擦势能 $P_f(x)$，从而恢复线搜索与全局收敛保证；
+  \item \textbf{不动点外层迭代}：通过在半隐式极小化求解与 $\{\lambda, T\}$ 更新之间交替执行不动点迭代，在需要时进一步收敛至全隐式耦合摩擦解。
+\end{itemize}
+
+在下一章中，我们将通过“斜坡上的弹性正方形”案例研究，编码实现上述半隐式摩擦模型，并定量检验不同摩擦系数下的滑移与静摩擦自锁行为。

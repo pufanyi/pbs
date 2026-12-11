@@ -1,0 +1,218 @@
+\chapter{案例研究：斜坡上的正方形*}
+\label{ch:case-study-square-on-slope}
+
+基于\cref{ch:frictional-contact} 所学的摩擦接触理论，本章将在优化时间积分框架内动手实现斜坡上的摩擦接触仿真。我们首先将\cref{sec:ch08-square-drop}（正方形自由下落）中针对水平地面实现的无穿透接触模型推广至任意位置与倾角的斜坡半空间；在此基础上进一步加入斜坡摩擦力，通过模拟弹性正方形落到斜坡上的运动，对比考察不同摩擦系数 $\mu$ 下持续下滑或在不同位置静止自锁的物理行为。
+
+本章完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{4\_friction} 目录；
+  \item MUDA（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/4\_friction} 目录。
+\end{itemize}
+
+\section{从水平地面推广到斜坡}
+\label{sec:ch10-ground-to-slope}
+
+在\cref{sec:ch08-square-drop} 的水平地面案例中，我们使用了简化后的高度差距离及导数公式（\cref{eq:lec8:dist_ground}）；要将其推广到任意倾角的斜坡，只需回归一般半空间的有符号距离公式（\cref{eq:lec7:half_space_dist}）：
+\begin{equation}
+  \label{eq:lec10:half_space_dist}
+  d(\vx) = \vn\T (\vx - \vect{o}), \quad
+  \grad d(\vx) = \vn, \quad \text{以及} \quad
+  \grad^2 d(\vx) = \vzero.
+\end{equation}
+在主仿真器中，我们只需指定斜坡的外法向向量 $\vn$（做单位化处理）以及斜坡上的一个参考点 $\vect{o}$：
+
+\begin{lstlisting}[language=Python,caption={斜坡几何参数设置（\texttt{simulator.py}）},label={imp:lec10:slope}]
+ground_n = np.array([0.1, 1.0])     # normal of the slope
+ground_n /= np.linalg.norm(ground_n)    # normalize ground normal vector just in case
+ground_o = np.array([0.0, -1.0])    # a point on the slope
+\end{lstlisting}
+
+将 \texttt{ground\_n} 与 \texttt{ground\_o} 传入时间积分器与障碍势能模块，即可按一般半空间距离公式更新斜坡接触障碍势能的函数值、梯度与海森矩阵计算：
+
+\begin{lstlisting}[language=Python,caption={斜坡接触障碍势能计算（\texttt{BarrierEnergy.py}）},label={imp:lec10:slope_barrier}]
+import math
+import numpy as np
+
+dhat = 0.01
+kappa = 1e5
+
+def val(x, n, o, contact_area):
+    sum = 0.0
+    for i in range(0, len(x)):
+        d = n.dot(x[i] - o)
+        if d < dhat:
+            s = d / dhat
+            sum += contact_area[i] * dhat * kappa / 2 * (s - 1) * math.log(s)
+    return sum
+
+def grad(x, n, o, contact_area):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(x)):
+        d = n.dot(x[i] - o)
+        if d < dhat:
+            s = d / dhat
+            g[i] = contact_area[i] * dhat * (kappa / 2 * (math.log(s) / dhat + (s - 1) / d)) * n
+    return g
+
+def hess(x, n, o, contact_area):
+    IJV = [[0] * 0, [0] * 0, np.array([0.0] * 0)]
+    for i in range(0, len(x)):
+        d = n.dot(x[i] - o)
+        if d < dhat:
+            local_hess = contact_area[i] * dhat * kappa / (2 * d * d * dhat) * (d + dhat) * np.outer(n, n)
+            for c in range(0, 2):
+                for r in range(0, 2):
+                    IJV[0].append(i * 2 + r)
+                    IJV[1].append(i * 2 + c)
+                    IJV[2] = np.append(IJV[2], local_hess[r, c])
+    return IJV
+\end{lstlisting}
+
+同理，在连续碰撞检测（CCD）中，我们也改用 $\vn$ 和 $\vect{o}$ 来计算滤波线搜索的最大可行初始步长：将每个节点的搜索方向 $\vp_i$ 投影到法向 $\vn$ 上得到 $p_n = \vp_i \cdot \vn$，当 $p_n < 0$（即朝斜坡内部靠近）时，用当前有符号距离 $\vn\T(\vx_i - \vect{o})$ 除以 $-p_n$ 即可求得距离首次归零的最小正步长：
+
+\begin{lstlisting}[language=Python,caption={斜坡连续碰撞检测（\texttt{BarrierEnergy.py}）},label={imp:lec10:slope_ccd}]
+def init_step_size(x, n, o, p):
+    alpha = 1
+    for i in range(0, len(x)):
+        p_n = p[i].dot(n)
+        if p_n < 0:
+            alpha = min(alpha, 0.9 * n.dot(x[i] - o) / -p_n)
+    return alpha
+\end{lstlisting}
+
+最后，令 $\hat{\vn} = [n_y,\ -n_x]\T$ 表示沿斜坡倾斜向下的单位切向量，在可视化界面中连接 $\vect{o} - 3\hat{\vn}$ 与 $\vect{o} + 3\hat{\vn}$ 绘制出斜坡直线：
+
+\begin{lstlisting}[language=Python,caption={斜坡可视化绘制（\texttt{simulator.py}）},label={imp:lec10:slope_vis}]
+    pygame.draw.aaline(screen, (0, 0, 255), screen_projection([ground_o[0] - 3.0 * ground_n[1], ground_o[1] + 3.0 * ground_n[0]]),
+        screen_projection([ground_o[0] + 3.0 * ground_n[1], ground_o[1] - 3.0 * ground_n[0]]))   # slope
+\end{lstlisting}
+
+此时运行程序（暂不添加摩擦，等价于 $\mu = 0$），即可看到弹性正方形落到光滑斜坡上并一边弹跳一边向右下侧加速滑落的效果，如\cref{fig:lec10:slope_mu0} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch10/slope_mu0.tikz}}
+  \caption[弹性正方形落到无摩擦光滑斜坡上的仿真结果]{\textbf{弹性正方形落到无摩擦光滑斜坡上的仿真结果。}正方形撞击无摩擦斜坡后一边回弹振荡，一边沿斜坡持续向下滑落。}
+  \label{fig:lec10:slope_mu0}
+\end{figure}
+
+\section{斜坡摩擦实现}
+\label{sec:ch10-slope-friction}
+
+接下来实现斜坡上的半隐式摩擦。首先，根据\cref{eq:lec9:f0}、\cref{eq:lec9:f1_term} 与\cref{eq:lec9:hess_term}，分别实现计算磨光原函数 $f_0(\norm{\bar{\vv}_k}\hat{h})$、梯度无奇异商因子 $f_1(\norm{\bar{\vv}_k}) / \norm{\bar{\vv}_k}$ 以及海森标量辅助项\allowbreak $(f_1'(\norm{\bar{\vv}_k})\norm{\bar{\vv}_k} - f_1(\norm{\bar{\vv}_k})) / \norm{\bar{\vv}_k}^2$ 的函数：
+
+\begin{lstlisting}[language=Python,caption={摩擦磨光函数及导数辅助项（\texttt{FrictionEnergy.py}）},label={imp:lec10:f_terms}]
+import numpy as np
+import utils
+
+epsv = 1e-3
+
+def f0(vbarnorm, epsv, hhat):
+    if vbarnorm >= epsv:
+        return vbarnorm * hhat
+    else:
+        vbarnormhhat = vbarnorm * hhat
+        epsvhhat = epsv * hhat
+        return vbarnormhhat * vbarnormhhat * (-vbarnormhhat / 3.0 + epsvhhat) / (epsvhhat * epsvhhat) + epsvhhat / 3.0
+
+def f1_div_vbarnorm(vbarnorm, epsv):
+    if vbarnorm >= epsv:
+        return 1.0 / vbarnorm
+    else:
+        return (-vbarnorm + 2.0 * epsv) / (epsv * epsv)
+
+def f_hess_term(vbarnorm, epsv):
+    if vbarnorm >= epsv:
+        return -1.0 / (vbarnorm * vbarnorm)
+    else:
+        return -1.0 / (epsv * epsv)
+\end{lstlisting}
+
+备齐上述辅助函数后，即可按照\cref{eq:lec9:fric_potential}、\cref{eq:lec9:fric_grad}与\cref{eq:lec9:fric_hess} 实现半隐式摩擦势能的函数值、梯度与（局部半正定投影后的）海森矩阵计算：
+
+\begin{lstlisting}[language=Python,caption={半隐式摩擦势能值、梯度与海森矩阵（\texttt{FrictionEnergy.py}）},label={imp:lec10:friction_val_grad_hess}]
+def val(v, mu_lambda, hhat, n):
+    sum = 0.0
+    T = np.identity(2) - np.outer(n, n) # tangent of slope is constant
+    for i in range(0, len(v)):
+        if mu_lambda[i] > 0:
+            vbar = np.transpose(T).dot(v[i])
+            sum += mu_lambda[i] * f0(np.linalg.norm(vbar), epsv, hhat)
+    return sum
+
+def grad(v, mu_lambda, hhat, n):
+    g = np.array([[0.0, 0.0]] * len(v))
+    T = np.identity(2) - np.outer(n, n) # tangent of slope is constant
+    for i in range(0, len(v)):
+        if mu_lambda[i] > 0:
+            vbar = np.transpose(T).dot(v[i])
+            g[i] = mu_lambda[i] * f1_div_vbarnorm(np.linalg.norm(vbar), epsv) * T.dot(vbar)
+    return g
+
+def hess(v, mu_lambda, hhat, n):
+    IJV = [[0] * 0, [0] * 0, np.array([0.0] * 0)]
+    T = np.identity(2) - np.outer(n, n) # tangent of slope is constant
+    for i in range(0, len(v)):
+        if mu_lambda[i] > 0:
+            vbar = np.transpose(T).dot(v[i])
+            vbarnorm = np.linalg.norm(vbar)
+            inner_term = f1_div_vbarnorm(vbarnorm, epsv) * np.identity(2)
+            if vbarnorm != 0:
+                inner_term += f_hess_term(vbarnorm, epsv) / vbarnorm * np.outer(vbar, vbar)
+            local_hess = mu_lambda[i] * T.dot(utils.make_PSD(inner_term)).dot(np.transpose(T)) / hhat
+            for c in range(0, 2):
+                for r in range(0, 2):
+                    IJV[0].append(i * 2 + r)
+                    IJV[1].append(i * 2 + c)
+                    IJV[2] = np.append(IJV[2], local_hess[r, c])
+    return IJV
+\end{lstlisting}
+
+在 NumPy 中，矩阵-矩阵乘法与矩阵-向量乘法均可通过 \texttt{dot()} 方法完成。对于隐式欧拉法，有 $v = (x - \xn) / h$，因此 $\hat{h} = h$。代码中数组 \texttt{mu\_lambda} 存放每个节点的 $\mu \lambda_k^n$，其中滞后法向接触力大小 $\lambda_k^n$ 在每个时间步开始时利用步初构型 $\xn$ 预先计算并冻结：
+
+\begin{lstlisting}[language=Python,caption={时间步初预计算并传入滞后法向力（\texttt{time\_integrator.py}）},label={imp:lec10:use_mu_lambda}]
+def step_forward(x, e, v, m, l2, k, n, o, contact_area, mu, is_DBC, h, tol):
+    x_tilde = x + v * h     # implicit Euler predictive position
+    x_n = copy.deepcopy(x)
+    mu_lambda = BarrierEnergy.compute_mu_lambda(x, n, o, contact_area, mu)  # compute mu * lambda for each node using x^n
+
+    # Newton loop
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={计算各节点的摩擦上限 $\mu \lambda_k^n$（\texttt{BarrierEnergy.py}）},label={imp:lec10:compute_mu_lambda}]
+def compute_mu_lambda(x, n, o, contact_area, mu):
+    mu_lambda = np.array([0.0] * len(x))
+    for i in range(0, len(x)):
+        d = n.dot(x[i] - o)
+        if d < dhat:
+            s = d / dhat
+            mu_lambda[i] = mu * -contact_area[i] * dhat * (kappa / 2 * (math.log(s) / dhat + (s - 1) / d))
+    return mu_lambda
+\end{lstlisting}
+
+由于固定斜坡处处具有恒定不变的单位法向量 $\vn$，切向投影算子 $T = \mI_2 - \vn \vn\T$ 为常矩阵，因此在时间上不存在切空间滞后近似误差。最后，在 \texttt{simulator.py} 中设定摩擦系数 $\mu$ 并将其传入时间积分器（将 \texttt{FrictionEnergy} 加入增量势），即可完成全部组装：
+
+\begin{lstlisting}[language=Python,numbers=none]
+mu = 0.11        # friction coefficient of the slope
+\end{lstlisting}
+
+现在我们可以定量测试不同摩擦系数下的物理表现！由于代码中斜坡未单位化法向取为 $(0.1, 1.0)$，斜坡倾角 $\theta$ 恰好满足 $\tan\theta = 0.1$。我们依次测试 $\mu = 0.1$、$0.11$ 与 $0.2$ 三组参数（见\cref{fig:lec10:diff_mu_exp}）：
+\begin{itemize}
+  \item 当取临界值 $\mu = 0.1 = \tan\theta$ 时，动摩擦力大小恰好与重力沿斜面向下的分力相抵，正方形在撞击斜坡获得初始切向动量后无法减速刹停，将沿斜坡持续匀速滑落（\cref{fig:lec10:diff_mu_exp} 第一行）；
+  \item 当取略高于临界值的 $\mu = 0.11$ 时，正方形在滑行一小段距离耗尽初动量后便稳稳停住，验证了模型对准静摩擦锁定的精确刻画（\cref{fig:lec10:diff_mu_exp} 第二行）；
+  \item 当增大至 $\mu = 0.2$ 时，摩擦力提供的耗散更强，正方形在更靠上的位置便迅速停止并保持静平衡（\cref{fig:lec10:diff_mu_exp} 第三行）。
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch10/diff_mu_exp.tikz}}
+  \caption[不同摩擦系数下弹性正方形落到斜坡上的仿真对比]{\textbf{不同摩擦系数下弹性正方形落到斜坡上的仿真对比。}从上到下依次取摩擦系数 $\mu = 0.1$、$0.11$ 与 $0.2$（斜坡倾角满足 $\tan\theta = 0.1$）：除第一行临界情形下正方形持续下滑外，后两组满足 $\mu > \tan\theta$ 的实验最终均稳定停留在静摩擦平衡位置。}
+  \label{fig:lec10:diff_mu_exp}
+\end{figure}
+
+\section{小结}
+\label{sec:ch10-summary}
+
+在本案例研究中，我们实现了可变形物体与任意位置、任意倾角平面斜坡之间的半隐式摩擦接触仿真。在 IPC 的优化时间积分框架下，非保守的库仑摩擦力同样被表述为一项光滑可积的势能，其核心技巧在于在每个时间步开始时预计算并冻结法向接触力大小与切向投影算子。
+
+在下一章中，我们将探讨\textbf{运动边界条件}（moving boundary conditions）——即障碍物或受约束边界节点按给定轨迹主动运动、向场景持续注入机械能量的动态边界处理技术。

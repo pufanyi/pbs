@@ -1,0 +1,184 @@
+\chapter{用于无穿透的距离障碍函数}
+\label{ch:distance-barrier}
+
+接触建模是确保固体既不与外部障碍物相交、也不发生自交穿透的关键环节。我们在前文\cref{sec:contact} 中已对此做过初步介绍；本章将在增量势接触（Incremental Potential Contact, IPC）框架下深入探讨无穿透约束的具体实现机制。我们将首先聚焦于一个简化但极具代表性的场景：可变形固体与具有封闭边界的障碍物之间的接触。这一受控设定使我们能够透彻地剖析 IPC 方法的力学本质与数值原理。
+
+\section{有符号距离}
+\label{sec:ch07-signed-distances}
+
+增量势接触（IPC）方法的设计目标是：在整个运动过程中始终保持固体边界之间的\emph{无符号}距离严格大于零，从而保证任意\term{余维数}{codimension}的固体都不会发生相互穿透。由于不依赖于几何是否有界封闭，这一基于无符号距离的策略具有广泛的普适性与稳健性。
+
+不过，当障碍物具有良定义的\emph{有符号}距离时，IPC 的应用会变得更加直接与简洁。有符号距离将无符号距离的概念拓展至具有封闭边界的几何体：在外部取正值，在边界上取零，在内部取负值。由于 IPC 严格阻止穿透，固体节点进入障碍物内部（即有符号距离变为负值）的可能性被彻底消除；因此，只要有符号距离始终保持非负（在分析层面包含恰好为零的接触状态），就标志着无穿透条件得到了成功满足。
+
+\begin{definition}[余维数]
+  \label{def:lec7:codimension}
+  设 $W$ 是有限维向量空间 $V$ 的一个线性子空间，则 $W$ 在 $V$ 中的\term{余维数}{codimension}定义为两者维数之差：
+  \[
+    \operatorname{codim}(W) = \dim(V) - \dim(W).
+  \]
+  例如在三维空间中，曲面的余维数为 $1$，曲线的余维数为 $2$。在计算机图形学中，为了提高计算效率，布料与毛发仿真常分别采用余维数为 $1$ 的薄壳网格与余维数为 $2$ 的折线几何表示。然而，这类低维流形没有良定义的内外之分，因而无法定义有符号距离。这也解释了为何无符号距离在一般固体接触建模中更具通用性。
+\end{definition}
+
+在\cref{sec:solid-geometry} 中，我们曾介绍过多种固体几何表示方法，其中之一便是解析参数化表示。例如，以 $\vect{c} \in \R^3$ 为球心、$r > 0$ 为半径的三维球体可解析描述为：
+\[
+  \{ \vx \in \R^3 \mid \norm{\vx - \vect{c}} \le r,\ \vect{c} \in \R^3,\ r > 0 \}.
+\]
+这种利用解析函数刻画物体“内部”的思想同样适用于半空间、长方体、椭球与圆环面等众多几何体，而\term{有符号距离函数}{signed distance function, SDF}正是描述这类简单与复合几何形状的有力数学工具。
+
+\begin{example}[球体的有符号距离函数]
+  \label{exp:lec7:ball_sdf}
+  以 $\vect{c}$ 为球心、$r$ 为半径的球体，其有符号距离函数 $d(\vx)$ 及其一阶、二阶导数可定义为：
+  \[
+    \begin{aligned}
+      d(\vx) &= \norm{\vx - \vect{c}} - r, \qquad
+      \grad d(\vx) = \frac{\vx - \vect{c}}{\norm{\vx - \vect{c}}}, \\
+      \grad^2 d(\vx) &= \frac{\norm{\vx - \vect{c}}^2 \mI - (\vx - \vect{c})(\vx - \vect{c})\T}{\norm{\vx - \vect{c}}^3}.
+    \end{aligned}
+  \]
+\end{example}
+
+\begin{example}[半空间的有符号距离函数]
+  \label{exp:lec7:half_space_sdf}
+  设半空间外法向量为单位向量 $\vn$，且边界平面过点 $\vect{o}$（即 $d(\vect{o}) = 0$），则其有符号距离函数 $d(\vx)$ 及其导数可定义为：
+  \begin{equation}
+    \label{eq:lec7:half_space_dist}
+    d(\vx) = \vn\T (\vx - \vect{o}), \quad
+    \grad d(\vx) = \vn, \quad \text{以及} \quad
+    \grad^2 d(\vx) = \vzero.
+  \end{equation}
+\end{example}
+
+对于现实场景中常见的复杂几何障碍物，很难直接写出闭合的解析参数化表达式。一种高效的替代方案是借助均匀笛卡尔网格存储物体的离散\term{有符号距离场}{signed distance field}：预先计算并存储每个网格节点到物体边界的有符号距离；当仿真中需要查询空间任意点处的距离时，再对网格节点数据执行插值。
+
+\begin{example}[网格有符号距离场]
+  \label{exp:lec7:grid_sdf}
+  设二维均匀笛卡尔网格的网格间距为 $\Delta x$，网格节点位置为 $\vx_{i,j} = (x_i, y_j)$。若要查询任意点 $\vx = (x, y)$（其中 $x = x_i + \alpha \Delta x$，$y = y_j + \beta \Delta x$，$0 \le \alpha, \beta \le 1$）处的有符号距离，采用双线性插值（\cref{fig:lec7:VDB_exp} 右图）可得\footnote{原书此处将纵坐标下标误写为 $i$（即 $\vx_{i,i}$ 等），译文已修正为通用网格单元索引 $(i, j)$。}：
+  \[
+    d(\vx) = (1 - \beta)\bigl((1 - \alpha) d(\vx_{i,j}) + \alpha d(\vx_{i+1,j})\bigr) + \beta\bigl((1 - \alpha) d(\vx_{i,j+1}) + \alpha d(\vx_{i+1,j+1})\bigr).
+  \]
+  从\cref{fig:lec7:VDB_exp} 也可以看出，双线性插值重构出的零等值面仅是分段线性的折线；若要在网格距离场上光滑地逼近固体边界，还需采用二次 B 样条插值等更高阶的插值格式。
+
+  \begin{center}
+    \resizebox{0.88\textwidth}{!}{\input{figures/ch07/vdb.tikz}}
+    \captionof{figure}[网格有符号距离场与双线性插值边界]{\textbf{网格有符号距离场与双线性插值边界。}预先计算并存储网格节点到圆形边界的有符号距离（左）；采用双线性插值后，局部圆形边界被近似为蓝色折线（右）。}
+    \label{fig:lec7:VDB_exp}
+  \end{center}
+\end{example}
+
+\section{距离障碍函数}
+\label{sec:ch07-distance-barrier-formulation}
+
+\subsection{约束优化表述}
+\label{subsec:ch07-constrained-opt}
+
+考虑可变形固体与平坦地面等障碍物交互的场景，其中有符号距离函数 $d(\vx)$ 在障碍物外部处处光滑。我们可以在极小化系统增量势的同时，利用 $d(\vx)$ 施加无穿透不等式约束来建模接触。
+
+假设固体表面由密集采样的节点描述，堆叠节点坐标记为 $x$，我们在所有节点自由度与所有障碍物之间施加非负距离约束：
+\begin{equation}
+  \label{eq:lec7:constrained_IP}
+  \min_{x} E(x) \quad \text{s.t.} \quad d_{ij}(x) \ge 0 \quad \forall\ \text{节点 } i \text{ 与障碍物 } j.
+\end{equation}
+其中 $d_{ij}(x)$ 表示节点 $i$ 到障碍物 $j$ 的有符号距离。保证 $d_{ij}(x)$ 非负，即可有效防止固体节点穿透进入障碍物内部\footnote{由于此处使用的是有符号距离，不等式约束可直接写作 $d_{ij}(x) \ge 0$，无需像\cref{eq:lec2:IC} 使用无符号距离那样显式引入正下界 $\epsilon$。}。
+
+\subsection{接触建模中的对数障碍势能}
+\label{subsec:ch07-log-barrier}
+
+为了处理上述接触不等式约束，我们引入\term{障碍势能}{barrier potential} $P_b(x)$，将\cref{eq:lec7:constrained_IP} 所示的约束优化问题转化为如下“无约束”优化问题（记时间步长为 $h$）：
+\begin{equation}
+  \label{eq:lec7:barrier_IPC}
+  \min_{x} E(x) + h^2 P_b(x).
+\end{equation}
+其中障碍势能定义为：
+\begin{equation}
+  \label{eq:lec7:barrier_func}
+  P_b(x) = \sum_{i,j} A_i \hat{d}\, b\bigl(d_{ij}(x)\bigr), \qquad
+  b\bigl(d_{ij}(x)\bigr) =
+  \begin{cases}
+    \dfrac{\kappa}{2}\left(\dfrac{d_{ij}}{\hat{d}} - 1\right)\ln\dfrac{d_{ij}}{\hat{d}}, & 0 < d_{ij} < \hat{d}, \\[1.0ex]
+    0, & d_{ij} \ge \hat{d}.
+  \end{cases}
+\end{equation}
+在该表述中，$b(\cdot)$ 表示\term{障碍能量密度函数}{barrier energy density function}：当距离 $d_{ij} \to 0^+$ 时，该函数趋向于正无穷，从而提供任意大的排斥力以阻止穿透（参见\cref{fig:lec7:barrier_func}）。该模型包含三个关键物理与几何参数：
+\begin{itemize}
+  \item \term{距离阈值}{distance threshold} $\hat{d}$：当距离超过 $\hat{d}$ 时不再产生任何接触排斥力（即障碍函数具有紧支集）；
+  \item \term{接触刚度}{contact stiffness} $\kappa$：控制接触力随距离变化的剧烈程度；
+  \item 节点 $i$ 的\term{接触面积}{contact area} $A_i$：将能量密度在固体边界面上做数值积分时的求积权重。通过在边界面上积分能量密度，该障碍表述实质上在固体表面外侧构建了一层厚度为 $\hat{d}$ 的排斥势能场。
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \input{figures/ch07/barrier_clamping.tikz}
+  \caption[不同距离阈值下的障碍能量密度函数]{\textbf{不同距离阈值下的障碍能量密度函数。}随着阈值 $\hat{d}$ 减小，光滑截断障碍函数渐近逼近理想接触条件的不连续定义。}
+  \label{fig:lec7:barrier_func}
+\end{figure}
+
+\begin{remark}[接触层解释]
+  \label{rm:lec7:contact_layer}
+  可以将障碍势能 $P_b(x)$ 直观地想象为包裹在固体边界外侧的一层超薄虚拟材料的弹性势能：这层虚拟弹性层的有效厚度恰好对应于障碍函数中的距离阈值 $\hat{d}$。
+
+  因此，计算 $P_b(x)$ 时的边界积分（或离散求和）以微元体积 $w_i = A_i \hat{d}$ 作为权重，其中 $A_i$ 为节点 $i$ 所分摊的接触面积。当固体靠近障碍物并开始压缩这层虚拟弹性层（即 $d_{ij} < \hat{d}$）时，接触排斥力便随之产生。这种类似于特殊非线性弹性的排斥机制，使我们无需等到固体发生实际几何穿透就能模拟出物理上合理的接触响应。
+\end{remark}
+
+以距离 $d_{ij}$ 为中间变量应用链式法则，可导出障碍势能 $P_b(x)$ 的梯度与海森矩阵（记 $w_i = A_i \hat{d}$）：
+\begin{equation}
+  \label{eq:lec7:barrier_grad}
+  \grad P_b(x) = \sum_{i,j} w_i \pdv{b}{d}\bigl(d_{ij}(x)\bigr) \grad d_{ij}(x),
+\end{equation}
+以及
+\begin{equation}
+  \label{eq:lec7:barrier_hess}
+  \grad^2 P_b(x) = \sum_{i,j} w_i \left( \ppdv{b}{d}\bigl(d_{ij}(x)\bigr) \grad d_{ij}(x) \grad d_{ij}(x)\T + \pdv{b}{d}\bigl(d_{ij}(x)\bigr) \grad^2 d_{ij}(x) \right).
+\end{equation}
+
+\section{解的精度分析}
+\label{sec:ch07-solution-accuracy}
+
+为什么求解无约束障碍问题（\cref{eq:lec7:barrier_IPC}）能够有效逼近原不等式约束问题（\cref{eq:lec7:constrained_IP}）的解？与\cref{sec:dirichlet-bc}及\cref{sec:contact} 的分析类似，在原约束问题（\cref{eq:lec7:constrained_IP}）的局部最优解 $x^*$ 处，满足如下 KKT 条件：
+\begin{equation}
+  \label{eq:lec7:IC_KKT}
+  \begin{aligned}
+    \grad E(x^*) - \sum_{i,j} \gamma_{ij} \grad d_{ij}(x^*) &= 0, \\
+    \forall i,j,\quad d_{ij}(x^*) \ge 0,\quad \gamma_{ij} \ge 0,\quad \gamma_{ij} d_{ij}(x^*) &= 0.
+  \end{aligned}
+\end{equation}
+而在障碍增广问题（\cref{eq:lec7:barrier_IPC}）的局部极小点 $x'$ 处，一阶最优性条件为：
+\begin{equation}
+  \label{eq:lec7:optimality_barrier}
+  \grad E(x') + h^2 \grad P_b(x') = 0,
+\end{equation}
+展开 $P_b$ 并代入 $\grad b(d_{ij})$ 的链式求导表达式，等价于：
+\[
+  \grad E(x') + h^2 \sum_{i,j} A_i \hat{d}\, \grad b\bigl(d_{ij}(x')\bigr) = 0,
+\]
+即
+\[
+  \grad E(x') + h^2 \sum_{i,j} A_i \hat{d}\, \pdv{b}{d}\bigl(d_{ij}(x')\bigr) \grad d_{ij}(x') = 0.
+\]
+若定义等效对偶变量 $\gamma_{ij}' = -h^2 A_i \hat{d}\, \pdv{b}{d}\bigl(d_{ij}(x')\bigr)$，则\cref{eq:lec7:optimality_barrier} 可改写为：
+\[
+  \grad E(x') - \sum_{i,j} \gamma_{ij}' \grad d_{ij}(x') = 0,
+\]
+这与\cref{eq:lec7:IC_KKT} 的第一行（平稳性条件，即离散动量平衡）在形式上完全一致！
+
+进一步检验其余 KKT 条件：由于障碍函数在距离趋于零时提供无穷大的排斥势能，必然有 $\forall i,j,\ d_{ij}(x') > 0$（满足原始可行性，无任何穿透）；同时，根据障碍函数的单调递减构造，恒有 $\pdv{b}{d} \le 0$，从而对所有 $i,j$ 均有 $\gamma_{ij}' \ge 0$（满足对偶可行性，接触力只推不拉，绝不产生非物理黏附力）。
+
+在局部极小点 $x'$ 处，唯一未能严格精确满足的 KKT 条件是\textbf{互补松弛条件}：由于障碍函数在 $(0, \hat{d})$ 内取值非零，此处呈现的是松弛关系 $\gamma_{ij}' > 0 \Longleftrightarrow 0 < d_{ij}(x') < \hat{d}$，即当固体与障碍物距离进入阈值 $\hat{d}$ 以内时接触力便提前激活。
+
+随着阈值 $\hat{d}$ 的减小，接触力仅在物体表面极其接近时才被激活（如\cref{fig:lec7:barrier_func} 所示），互补松弛误差也随之单调减小，因此我们可以通过调节 $\hat{d}$ 将近似误差严格控制在所需精度范围之内。当然，这种精度提升伴随着计算效率上的权衡：更小的 $\hat{d}$ 会使目标函数在接触边界附近变得更加陡峭（海森矩阵条件数变差），通常需要更多次牛顿迭代才能收敛。因此，在实际仿真中需要在接触间隙精度与计算开销之间做出合理权衡。
+
+\section{小结}
+\label{sec:ch07-summary}
+
+在模拟固体与封闭障碍物之间的接触时，核心在于极小化增量势的同时保证所有固体自由度到障碍物的有符号距离非负：
+\begin{itemize}
+  \item \textbf{转化为无约束优化问题}：通过引入随距离趋零而发散至无穷大的对数障碍势能，将每个时间步原有的不等式约束极小化问题转化为无约束优化问题，产生足够强的排斥力来阻止几何穿透。
+  \item \textbf{局部极小点处的物理性质}：在障碍增广增量势的局部极小点处，系统严格满足动量平衡、无穿透以及“接触力只推不拉”的物理要求；KKT 条件中唯一存在近似误差的是互补松弛条件，其误差可通过减小距离阈值 $\hat{d}$ 任意逼近于零（代价是牛顿迭代计算量有所增加）。
+  \item \textbf{局限性与下一步工作}：仅靠在终点构型上评估距离障碍函数，尚不足以在动态大步长仿真中阻止非物理的\textbf{隧穿}（tunneling）伪影。为了彻底解决这一问题，下一章将引入结合连续碰撞检测的滤波线搜索技术。
+\end{itemize}
+
+\begin{remark}[隧穿效应]
+  \label{rm:lec7:tunneling}
+  计算物理与计算机图形学仿真中的非物理\term{隧穿}{tunneling}（又称穿模），是指高速运动的物体直接穿过其他物体或薄障碍物而未发生任何物理碰撞交互的现象，仿佛障碍物中间存在一条隧道。这一现象源于离散时间步进或离散迭代采样。
+
+  在真实物理世界中，两个物体相撞时必然发生反弹、停止或形变；但在采用离散时间步的数值仿真中，如果物体运动速度很快或时间步长较大，物体在上一时刻位于障碍物一侧，下一时刻（或下一次迭代试探点）可能直接跨到障碍物另一侧，整个离散采样过程从未落入接触排斥层内，从而“跳过”了碰撞检测与排斥力作用，表现为穿透障碍物而过。
+\end{remark}

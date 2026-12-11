@@ -1,0 +1,325 @@
+\chapter{狄利克雷边界条件*}
+\label{ch:dirichlet-boundary-conditions}
+
+边界处理（包括边界条件与摩擦接触）在固体仿真中起着至关重要的作用：它们不仅丰富了场景搭建的表达能力，还能够刻画仿真中复杂的动力学行为。本章介绍狄利克雷边界条件（Dirichlet Boundary Conditions, DBC）——这是用于给定固体结构中特定节点运动状态的核心概念。深入理解这类边界条件，对于在各种仿真场景中精确建模与操控固体的行为至关重要。
+
+\section{等式约束表述}
+\label{sec:ch05-equality-constraints}
+
+将狄利克雷边界条件整合进优化时间积分器时，可以表示为线性等式约束：
+\begin{equation}
+  \label{eq:lec5:BC_x}
+  A x = b.
+\end{equation}
+在该式中，矩阵 $A$ 是一个 $m \times dn$ 矩阵（其中 $m \le dn$），用于选取受边界条件约束节点处的\term{自由度}{degrees of freedom, DOFs}；向量 $b$ 是一个 $m \times 1$ 列向量，用于指定这些边界条件所给定的空间数值。
+
+\begin{example}[黏着狄利克雷边界条件]
+  \label{exp:lec5:dbc}
+  对于一个包含两个节点 $(x_{11}, x_{12})$ 与 $(x_{21}, x_{22})$ 的二维系统，若要将第二个节点固定在位置 $(1, 2)$ 处，则边界条件（\cref{eq:lec5:BC_x}）可表示为：
+  \[
+    \begin{bmatrix}
+      0 & 0 & 1 & 0 \\
+      0 & 0 & 0 & 1
+    \end{bmatrix}
+    \begin{bmatrix}
+      x_{11} \\
+      x_{12} \\
+      x_{21} \\
+      x_{22}
+    \end{bmatrix}
+    =
+    \begin{bmatrix}
+      1 \\
+      2
+    \end{bmatrix}.
+  \]
+\end{example}
+
+最常见的两类狄利克雷边界条件是\textbf{黏着}（sticky）与\textbf{滑移}（slip）边界条件：
+
+\paragraph{黏着边界条件}
+\term{黏着边界条件}{sticky boundary conditions}在单个时间步内固定某些节点的位置。其特征是具有分块结构的\term{约束雅可比矩阵}{constraint Jacobian matrix} $A$：在该矩阵中，每 $d$ 行组成的行块中恰好包含一个 $d \times d$ 单位矩阵，其余位置均为零矩阵，具体形式如\cref{exp:lec5:dbc} 所示。施加黏着边界条件能够确保指定节点在仿真过程中保持静止，严格停留在给定位置上。
+
+\paragraph{滑移边界条件}
+\term{滑移边界条件}{slip boundary conditions}旨在将每个受边界条件约束的节点（简称 BC 节点）限制在特定的线性子空间（如平面或直线，且不一定与坐标轴对齐）内运动。以平面滑移边界条件为例，对于每个 BC 节点，矩阵 $A$ 中都有对应的一行，在该节点所对应的列位置上填入平面的法向量，其余列为零，具体如\cref{exp:lec5:slip} 所示。这类条件允许节点在所定义的线性子空间内自由滑动，从而为仿真增添了更丰富的表达力与真实感。
+
+\begin{example}[滑移狄利克雷边界条件]
+  \label{exp:lec5:slip}
+  对于\cref{exp:lec5:dbc} 中的同一个两节点系统，若要将第一个节点约束在直线 $2x + 3y = 4$ 上运动，则约束条件（\cref{eq:lec5:BC_x}）可表示为：
+  \[
+    \begin{bmatrix}
+      2 & 3 & 0 & 0
+    \end{bmatrix}
+    \begin{bmatrix}
+      x_{11} \\
+      x_{12} \\
+      x_{21} \\
+      x_{22}
+    \end{bmatrix}
+    = 4.
+  \]
+\end{example}
+
+在每个时间步开始时，如果所有边界条件均已满足，那么优化过程中的目标就只是维持这些边界条件节点的受约束位置关系不变，即：
+\begin{equation}
+  \label{eq:lec5:BC_dx}
+  A \Delta x = 0.
+\end{equation}
+这里，$\Delta x$ 表示每次优化迭代中的搜索方向。保持这一条件意味着，对于线搜索得到的任意步长 $\alpha$，更新后的节点位置 $x + \alpha \Delta x$ 依然满足边界条件：
+\[
+  A(x + \alpha \Delta x) = b.
+\]
+这保证了在整个优化迭代过程中边界条件始终得以严格满足。
+
+为了在单个时间步内施加黏着 DBC 对应的线性等式约束（\cref{eq:lec5:BC_dx}），我们在每次牛顿迭代求解搜索方向 $\Delta x$ 时对其加以处理。具体做法是结合增量势的二次近似构造\term{拉格朗日函数}{Lagrangian}：
+\[
+  L(\Delta x, \lambda) = \frac{1}{2}\Delta x\T H \Delta x + g\T \Delta x + \lambda\T A \Delta x,
+\]
+其中 $\lambda$ 为 $m \times 1$ 拉格朗日乘子向量，$g$ 与 $H$ 分别表示增量势的梯度与海森矩阵。
+
+通过求解如下极大极小优化问题：
+\[
+  \max_{\lambda} \min_{\Delta x} L(\Delta x, \lambda),
+\]
+即可导出对应的 KKT（Karush-Kuhn-Tucker）方程组：
+\begin{equation}
+  \label{eq:lec5:BC_KKT}
+  \begin{bmatrix}
+    H & A\T \\
+    A & 0
+  \end{bmatrix}
+  \begin{bmatrix}
+    \Delta x \\
+    \lambda
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    -g \\
+    0
+  \end{bmatrix}.
+\end{equation}
+求解该 KKT 系统即可确定搜索方向。需要注意的是，该方程组的系数矩阵并非对称正定（SPD）矩阵，且系统维数会随着 BC 节点数量的增加而增大。
+
+\section{自由度消去法}
+\label{sec:ch05-dof-elimination}
+
+以最简单的黏着狄利克雷边界条件为例，其约束雅可比矩阵 $A$ 充当了一个\term{选择矩阵}{selection matrix}。因此，$A A\T$ 是一个 $m \times m$ 单位矩阵，而 $A\T A$ 则是一个 $dn \times dn$ 对角矩阵——其中对应于 BC 节点的对角元素为 $1$，其余元素均为 $0$。
+
+用 $A$ 左乘\cref{eq:lec5:BC_KKT} 的第一分块行，可得：
+\[
+  \begin{bmatrix}
+    A H & A A\T \\
+    A & 0
+  \end{bmatrix}
+  \begin{bmatrix}
+    \Delta x \\
+    \lambda
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    -A g \\
+    0
+  \end{bmatrix}.
+\]
+由于 $A A\T = I$，我们可以直接解出 $\lambda$：
+\begin{equation}
+  \label{eq:lec5:BC_lambda}
+  \lambda = -A H \Delta x - A g.
+\end{equation}
+
+将\cref{eq:lec5:BC_lambda} 代回\cref{eq:lec5:BC_KKT} 的第一分块行，可得：
+\begin{equation}
+  \label{eq:lec5:BC_lambda_solved}
+  (I - A\T A) H \Delta x = (I - A\T A)(-g).
+\end{equation}
+这里，左乘 $(I - A\T A)$ 实际上将对应于 BC 节点的行全部置零。因此，\cref{eq:lec5:BC_lambda_solved} 是一个\term{欠约束系统}{under-constrained system}。然而，\cref{eq:lec5:BC_KKT} 的第二分块行实际上已经给出了 $\Delta x$ 在 BC 节点处的取值（因此它们并非真正的未知量）。结合这一信息，若将矩阵与向量按受约束自由度（下标 $B$）与无约束自由度（下标 $U$）分块表示为：
+\[
+  H = \begin{bmatrix}
+    H_{BB} & H_{BU} \\
+    H_{UB} & H_{UU}
+  \end{bmatrix}, \quad
+  \Delta x = \begin{bmatrix}
+    \Delta x_B \\
+    \Delta x_U
+  \end{bmatrix}, \quad
+  g = \begin{bmatrix}
+    g_B \\
+    g_U
+  \end{bmatrix},
+\]
+则\cref{eq:lec5:BC_lambda_solved} 中的非零行可改写为：
+\[
+  H_{UB} \Delta x_B + H_{UU} \Delta x_U = -g_U.
+\]
+利用已知条件 $\Delta x_B = 0$，该系统进一步简化为一个对称正定（SPD）线性方程组：
+\begin{equation}
+  \label{eq:lec5:BC_final_system}
+  H_{UU} \Delta x_U = -g_U,
+\end{equation}
+这就是剔除了 BC 节点自由度之后的 SPD 系统，即\term{自由度消去法}{DOF elimination method}。
+
+\subsection{更实用的实现方式}
+\label{subsec:ch05-practical-dof-elim}
+
+上述分块推导主要用于阐明数学原理。在实际程序实现中，通常避免显式构造\cref{eq:lec5:BC_final_system}，因为这需要对自由度重新编号并将 BC 节点与无约束节点拆分开来——这一过程既繁琐又低效，尤其是当狄利克雷节点集合随时间发生变化时。
+
+为了避免对自由度重新排序，可以直接在原线性系统上进行就地修改，使其在数值上等价于\cref{eq:lec5:BC_final_system}。具体做法是：将 $H$ 和 $g$ 中对应于 BC 节点的行元素全部置为 $0$；同时，将 $H$ 中对应于 BC 节点的列上的非对角元素全部置为 $0$，并将对角元素设为 $1$（或其他正实数，以保证系统的条件数良好）。求解修改后的线性方程组，便可直接获得 $\Delta x_U$ 的数值，同时保证所有 $\Delta x_B$ 分量严格为 $0$。
+
+\begin{example}[自由度消去]
+  \label{exp:lec5:DOF_elim_example}
+  考虑\cref{exp:lec5:dbc} 所定义的二维两节点系统，其中第二个节点 $(x_{21}, x_{22})$ 被固定在 $(1, 2)$ 处。假设在某时间步的某次迭代中，有
+  \[
+    H = \begin{bmatrix}
+      4 & -1 & -1 & -1 \\
+      -1 & 4 & -1 & -1 \\
+      -1 & -1 & 4 & -1 \\
+      -1 & -1 & -1 & 4
+    \end{bmatrix}, \quad \text{以及} \quad
+    g = \begin{bmatrix}
+      1 \\
+      2 \\
+      3 \\
+      4
+    \end{bmatrix},
+  \]
+  则我们通过求解如下修正后的方程组来计算搜索方向 $\Delta x$：
+  \begin{equation}
+    \label{eq:sec5:BC_projected_system}
+    \begin{bmatrix}
+      4 & -1 & 0 & 0 \\
+      -1 & 4 & 0 & 0 \\
+      0 & 0 & 1 & 0 \\
+      0 & 0 & 0 & 1
+    \end{bmatrix}
+    \begin{bmatrix}
+      \Delta x_{11} \\
+      \Delta x_{12} \\
+      \Delta x_{21} \\
+      \Delta x_{22}
+    \end{bmatrix}
+    =
+    \begin{bmatrix}
+      -1 \\
+      -2 \\
+      0 \\
+      0
+    \end{bmatrix}.
+  \end{equation}
+  由此可确保解出 $\Delta x_{21} = \Delta x_{22} = 0$；在线搜索之后，由于 $(x_{21} + \alpha \Delta x_{21}, x_{22} + \alpha \Delta x_{22}) = (x_{21}, x_{22})$，必能保证 $(x_{21}, x_{22}) = (1, 2)$ 依然严格成立。可以看到，\cref{eq:sec5:BC_projected_system} 本质上就是：
+  \[
+    \begin{bmatrix}
+      H_{UU} & 0 \\
+      0 & I
+    \end{bmatrix}
+    \begin{bmatrix}
+      \Delta x_U \\
+      \Delta x_B
+    \end{bmatrix}
+    =
+    \begin{bmatrix}
+      -g_U \\
+      0
+    \end{bmatrix}.
+  \]
+\end{example}
+
+\begin{remark}[自由度消去法的局限性]
+  \label{rem:lec5:DOF_elim_limitations}
+  当黏着 BC 节点在时间步开始时已经位于目标约束位置上时，上述自由度消去法非常有效。然而，若初始位置尚未满足边界条件，导致\cref{eq:lec5:BC_KKT} 中约束方程的右端项非零，则不能直接使用自由度消去法。问题并不在于右端项非零时无法解出满足约束的 $\Delta x$，而在于由此解出的 $\Delta x$ 未必是增量势的下降方向——这会导致线搜索步长被迫缩减至极小值，甚至使优化过程停滞。
+
+  从直觉上看，当 $\Delta x_B$ 指向给定的目标 BC 坐标时，可能会在无意间导致增量势上升，因为增量势本身并未针对该边界位移做相应调整；反之，当边界条件在时间步初已满足、从而 $\Delta x_B = 0$ 时，优化等价于仅在无约束变量子集上极小化增量势，下降性质自然得以保持。
+
+  读者或许会问：为何不在启动优化前直接将受约束自由度强行移动到目标 BC 位置？原因在于，直接瞬移自由度可能会造成穿透或相交等不可行构型。一种可行的替代策略是：在优化初期先通过高刚度弹簧力（罚函数）将 BC 节点逐步“拉向”目标约束位置，待到达后再切换为自由度消去法以加快收敛。我们将在\cref{ch:moving-boundary-conditions} 中进一步讨论这一技术。
+\end{remark}
+
+\section{案例研究：悬挂正方形*}
+\label{sec:ch05-hanging-square}
+
+我们通过一个简单的案例研究来结束本章。基于\cref{ch:case-study-2d-mass-spring} 所构建的二维质点-弹簧系统，我们将补充实现重力势能与黏着狄利克雷边界条件，以模拟一个悬挂的正方形。本节完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{2\_dirichlet} 目录；
+  \item MUDA（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/2\_dirichlet} 目录。
+\end{itemize}
+
+重力势能及其导数为
+\[
+  P(x) = -x\T M g, \quad \grad P(x) = -M g, \quad \text{以及} \quad \grad^2 P(x) = 0,
+\]
+其代码实现十分直接：
+
+\begin{lstlisting}[language=Python,caption={重力势能实现（\texttt{GravityEnergy.py}）},label={imp:lec5:GravityEnergy}]
+import numpy as np
+
+gravity = [0.0, -9.81]
+
+def val(x, m):
+    sum = 0.0
+    for i in range(0, len(x)):
+        sum += -m[i] * x[i].dot(gravity)
+    return sum
+
+def grad(x, m):
+    g = np.array([gravity] * len(x))
+    for i in range(0, len(x)):
+        g[i] *= -m[i]
+    return g
+
+# Hessian is 0
+\end{lstlisting}
+
+随后，只需确保将重力势能项加入增量势（IP）及其梯度的计算中：
+
+\begin{lstlisting}[language=Python,caption={将重力项加入增量势（\texttt{time\_integrator.py}）},label={imp:lec5:time_integrator_1}]
+def IP_val(x, e, x_tilde, m, l2, k, h):
+    return InertiaEnergy.val(x, x_tilde, m) + h * h * (MassSpringEnergy.val(x, e, l2, k) + GravityEnergy.val(x, m))     # implicit Euler
+
+def IP_grad(x, e, x_tilde, m, l2, k, h):
+    return InertiaEnergy.grad(x, x_tilde, m) + h * h * (MassSpringEnergy.grad(x, e, l2, k) + GravityEnergy.grad(x, m))   # implicit Euler
+\end{lstlisting}
+
+对于黏着狄利克雷边界条件，我们在计算搜索方向时对线性方程组做相应的自由度消去修正：
+
+\begin{lstlisting}[language=Python,caption={自由度消去法实现（\texttt{time\_integrator.py}）},label={imp:lec5:time_integrator_2}]
+def search_dir(x, e, x_tilde, m, l2, k, is_DBC, h):
+    projected_hess = IP_hess(x, e, x_tilde, m, l2, k, h)
+    reshaped_grad = IP_grad(x, e, x_tilde, m, l2, k, h).reshape(len(x) * 2, 1)
+    # eliminate DOF by modifying gradient and Hessian for DBC:
+    for i, j in zip(*projected_hess.nonzero()):
+        if is_DBC[int(i / 2)] | is_DBC[int(j / 2)]:
+            projected_hess[i, j] = (i == j)
+    for i in range(0, len(x)):
+        if is_DBC[i]:
+            reshaped_grad[i * 2] = reshaped_grad[i * 2 + 1] = 0.0
+    return spsolve(projected_hess, -reshaped_grad).reshape(len(x), 2)
+\end{lstlisting}
+
+其中，我们将受约束的狄利克雷节点索引存放在列表 \texttt{DBC} 中，并用布尔数组 \texttt{is\_DBC} 标记每个节点是否为狄利克雷节点：
+
+\begin{lstlisting}[language=Python,caption={狄利克雷边界条件定义（\texttt{simulator.py}）},label={imp:lec5:time_simulator_1}]
+DBC = [n_seg, (n_seg + 1) * (n_seg + 1) - 1]  # fix the left and right top nodes
+
+# ...
+
+# identify whether a node is Dirichlet
+is_DBC = [False] * len(x)
+for i in DBC:
+    is_DBC[i] = True
+\end{lstlisting}
+
+最后，将 \texttt{is\_DBC} 传入时间积分器，取较小的弹簧刚度 \texttt{k = 1e3} 与帧率级时间步长 \texttt{h = 0.02}（无初始拉伸），即可模拟出大幅振荡后趋于平衡的悬挂正方形，结果如\cref{fig:lec5:hanging_square_sim} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.92\textwidth}{!}{\input{figures/ch05/hanging_square.tikz}}
+  \caption[悬挂正方形的仿真结果]{\textbf{悬挂正方形的仿真结果。}从左到右依次为悬挂正方形仿真的初始帧、两个中间振荡帧以及最终静止平衡帧。}
+  \label{fig:lec5:hanging_square_sim}
+\end{figure}
+
+\section{小结}
+\label{sec:ch05-summary}
+
+本章探讨了优化时间积分器中不可或缺的狄利克雷边界条件（DBC），并将其表示为简洁的线性等式约束。常见的 DBC 分为两类：\textbf{黏着}（sticky）与\textbf{滑移}（slip）边界条件。黏着 DBC 将特定节点完全固定在给定位置上，而滑移 DBC 则将节点的运动限制在某一平面或直线之内。
+
+我们重点讨论了时间步开始时黏着 DBC 已经得到满足的情形。在此类场景下，\textbf{自由度消去法}能够通过对增量势的梯度与海森矩阵进行就地修改，高效地保证求解出的搜索方向严格位于可行子空间内。
+
+在下一章中，我们将进一步探讨滑移 DBC 的处理机制，展示如何将其高效地纳入优化求解框架。

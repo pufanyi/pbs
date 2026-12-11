@@ -18,11 +18,19 @@ LaTeX book template for studying and translating [*Physics-Based Simulation*](ht
 ├── figures/                  # Chapter figures (referenced without the figures/ prefix)
 └── chapters/
     ├── 00-preface.tex
-    └── part01-optimization/
-        ├── ch01-discrete-space-and-time.tex
-        ├── ch02-optimization-framework.tex
-        ├── ch03-projected-newton.tex
-        └── ch04-case-study-2d-mass-spring.tex
+    ├── part01-optimization/
+    │   ├── ch01-discrete-space-and-time.tex
+    │   ├── ch02-optimization-framework.tex
+    │   ├── ch03-projected-newton.tex
+    │   └── ch04-case-study-2d-mass-spring.tex
+    └── part02-boundary/
+        ├── ch05-dirichlet-boundary-conditions.tex
+        ├── ch06-slip-dirichlet-boundary-conditions.tex
+        ├── ch07-distance-barrier.tex
+        ├── ch08-filter-line-search.tex
+        ├── ch09-frictional-contact.tex
+        ├── ch10-case-study-square-on-slope.tex
+        └── ch11-moving-boundary-conditions.tex
 ```
 
 ## Build

@@ -1,0 +1,69 @@
+\begin{tikzpicture}[
+  x=1cm,
+  y=1cm,
+  dimbar/.style={black, line width=0.9pt},
+  velarrow/.style={black, line width=0.95pt, -{Stealth[length=5.5pt, width=4pt]}},
+  trajarrow/.style={trajblue, line width=1.1pt, -{Stealth[length=5.5pt, width=4pt]}},
+]
+  \definecolor{dofgold}{RGB}{242,169,59}
+  \definecolor{trajblue}{RGB}{41,143,219}
+  \definecolor{origgray}{RGB}{95,95,95}
+  \definecolor{altgreen}{RGB}{72,162,48}
+
+  % Left: Setup (t = t0)
+  \begin{scope}[shift={(0,0)}]
+    \node[font=\small] at (1.75,1.75) {初始设置（$t = t_0$）};
+
+    \draw[dimbar] (0,0.95) -- (3.50,0.95);
+    \draw[dimbar] (0,0.82) -- (0,1.08);
+    \draw[dimbar] (3.50,0.82) -- (3.50,1.08);
+    \node[above=2pt, font=\footnotesize] at (1.75,0.95) {$0.01\,\mathrm{m}$};
+
+    \fill[dofgold] (0,0) circle[radius=0.62];
+    \node[font=\footnotesize\bfseries] at (0,0) {自由度};
+
+    \fill[black] (1.10,-0.65) rectangle (2.40,0.65);
+    \node[text=white, align=center, font=\footnotesize\bfseries] at (1.75,0) {固定\\[-1pt]障碍物};
+
+    \draw[velarrow] (-0.65,-0.88) -- (0.68,-0.88);
+    \node[below=2pt, font=\footnotesize] at (0,-0.88) {$v = 1\,\mathrm{m/s}$};
+  \end{scope}
+
+  % Right: Nonphysical altered minimum along straight-line trajectory
+  \begin{scope}[shift={(5.45,0)}]
+    \node[font=\small] at (0.35,1.75) {$t = t_0 + 0.01\,\mathrm{s}$};
+
+    \draw[dimbar] (0,0.95) -- (3.50,0.95);
+    \draw[dimbar] (0,0.82) -- (0,1.08);
+    \draw[dimbar] (3.50,0.82) -- (3.50,1.08);
+
+    \fill[dofgold] (0,0) circle[radius=0.62];
+    \fill[black] (1.10,-0.65) rectangle (2.40,0.65);
+
+    % Concentric level sets of IP around (3.50, 0); r = 1.7802 is exact tangent radius
+    \foreach \r in {0.62, 1.20, 1.7802, 2.30} {
+      \draw[origgray, dashed, line width=0.95pt] (3.50,0) circle[radius=\r];
+    }
+    \node[above=2pt, font=\footnotesize, fill=white, inner sep=1.2pt] at (1.75,0.95) {$0.01\,\mathrm{m}$};
+    \node[text=origgray, font=\footnotesize, fill=white, inner sep=1.5pt] at (3.50,1.98) {增量势等值集};
+
+    % Ray grazing bottom-left corner (1.10, -0.65) and perpendicular from (3.50, 0)
+    \draw[trajarrow] (0,0) -- (3.65,-2.1568);
+    \draw[black, line width=0.85pt] (3.50,0) -- (2.5946,-1.5327);
+
+    % Right-angle marker at (2.5946, -1.5327) with unit u=(0.8610,-0.5086), n=(0.5086,0.8610)
+    \draw[black, line width=0.75pt]
+      ({2.5946 + 0.14*0.5086},{-1.5327 + 0.14*0.8610})
+      -- ({2.5946 + 0.14*0.5086 + 0.14*0.8610},{-1.5327 + 0.14*0.8610 - 0.14*0.5086})
+      -- ({2.5946 + 0.14*0.8610},{-1.5327 - 0.14*0.5086});
+
+    \fill[origgray] (3.50,0) circle[radius=2.6pt];
+    \fill[altgreen] (2.5946,-1.5327) circle[radius=2.8pt];
+
+    % Legend
+    \fill[origgray] (-0.75,-1.42) circle[radius=2.5pt];
+    \node[right=4pt, text=origgray, font=\footnotesize] at (-0.75,-1.42) {原极小点};
+    \fill[altgreen] (-0.75,-1.85) circle[radius=2.5pt];
+    \node[right=4pt, text=altgreen, font=\footnotesize] at (-0.75,-1.85) {被改变的极小点};
+  \end{scope}
+\end{tikzpicture}

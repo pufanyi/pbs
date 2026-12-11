@@ -1,0 +1,224 @@
+\chapter{运动边界条件*}
+\label{ch:moving-boundary-conditions}
+
+给定运动学的\term{运动碰撞体}{kinematic collision objects, CO}与\term{运动狄利克雷边界条件}{moving Dirichlet boundary conditions}在众多物理仿真场景中扮演着关键角色。从自由度视角看，一个运动碰撞体本质上也可视为一组按给定轨迹运动的边界条件（BC）节点的集合。
+
+在每个时间步开始时，最理想的情况是能够直接将所有 BC 节点一步移动到当前时间步的目标指定位置而不引发任何几何穿透或单元翻转——一旦步初已位于目标位置，便可直接应用\cref{sec:ch05-dof-elimination} 的自由度消去法，使约束在整个优化过程中自然保持满足。
+
+然而，在大时间步长、高速边界运动或剧烈挤压形变场景下，在优化开始前强行瞬移 BC 节点往往会直接刺入邻近固体，造成初始构型穿透或“隧穿”伪影，使后续基于正距离障碍的滤波线搜索无法启动。
+
+为了解决这一难题，我们引入\term{罚函数法}{penalty method}（并结合自适应刚度调整与按需自由度消去）：在无穿透的滤波线搜索保护下，通过罚势能将尚未到位但受阻的 BC 节点逐步牵引至目标约束位置，在严格杜绝穿透的同时确保所有碰撞体与边界条件在时间步收敛时得到精确满足。本章最后将通过“下降顶板挤压弹性正方形”的案例研究演示完整实现。
+
+\section{罚函数法}
+\label{sec:ch11-penalty-method}
+
+在推进至第 $n+1$ 时刻的每个时间步开始时，我们首先根据给定的边界运动规律计算出每个 BC 节点 $k$ 在本步末的目标位置 $\hat{\vx}_k^{n+1}$。在随后的第 $i$ 次牛顿迭代中，针对当前迭代构型 $x^i$，为每个 BC 节点定义一个具有速度量纲的边界残差，用以衡量其当前位置与目标位置之间的差距：
+\[
+  r^i_{\mathrm{BC}, k} = \frac{1}{h}\norm{\vx_k^i - \hat{\vx}_k^{n+1}}.
+\]
+一旦某个 BC 节点 $k$ 的残差 $r^i_{\mathrm{BC}, k}$ 低于给定收敛容差 $\epsilon$，说明该节点已充分抵达目标位置（$\vx_k^i \approx \hat{\vx}_k^{n+1}$），我们便可将其就地锁定，并在后续牛顿迭代中直接对该节点启用\cref{sec:ch05-dof-elimination} 的\textbf{自由度消去法}（对于静止边界条件，步初残差即刻为零，自动退化为全程自由度消去法）。
+
+而对于尚未到达目标位置（$r^i_{\mathrm{BC}, k} \ge \epsilon$）的其余 BC 节点 $k$，我们在增量势中为每个此类节点添加二次弹簧形式的罚势能项：
+\begin{equation}
+  \label{eq:lec11:DBC_penalty}
+  \frac{\kappa_{\mathrm{M}}}{2} m_k \norm{\vx_k - \hat{\vx}_k^{n+1}}^2.
+\end{equation}
+这里引入节点质量 $m_k$ 作为权重，使得无量纲\term{罚刚度}{penalty stiffness} $\kappa_{\mathrm{M}}$ 的取值非常直观：该罚函数项关于 BC 节点位置的海森矩阵恰好就是惯性项海森矩阵的 $\kappa_{\mathrm{M}}$ 倍（即 $\kappa_{\mathrm{M}} m_k \mI_d$）。
+
+\begin{remark}[运动碰撞体的等效节点质量选取]
+  \label{rm:lec11:CO_penalty}
+  对于外部导入的纯运动学碰撞障碍物（CO），由于其本身不参与弹性求解，往往没有预设的材料密度与节点质量。一种实用的工程做法是：假定碰撞体具有与场景中受仿真可变形固体相近的密度，据此估算其等效节点质量 $m_k$，从而使罚函数海森矩阵对角元与固体惯性项保持在大约 $\kappa_{\mathrm{M}}$ 倍的合理比例上。
+
+  对于薄壳、细杆或孤立质点等余维碰撞障碍物，在估算等效体积与质量时应赋予其一个合理有限的虚拟厚度，以确保其罚项量级与主仿真固体的力学响应尺度相匹配。
+\end{remark}
+
+如何恰当设置罚刚度 $\kappa_{\mathrm{M}}$ 需要兼顾两方面考量：若 $\kappa_{\mathrm{M}}$ 设得过小，弹簧牵引力不足以克服固体接触阻力将 BC 节点拉到目标位置；反之，若一开始就将 $\kappa_{\mathrm{M}}$ 设得过大，又会导致线性系统高度病态甚至引发数值误差。因此，我们采用\textbf{自适应倍增策略}：先将 $\kappa_{\mathrm{M}}$ 初始化为一个适中偏大的数值，并在优化过程中按需自适应增大。
+
+具体而言，在牛顿循环中，每当内层牛顿搜索步残差已降至收敛阈值以内（$\norm{p}_\infty / h \le \epsilon$），但仍存在某个 BC 节点 $k$ 未满足目标位置精度（$r^i_{\mathrm{BC}, k} \ge \epsilon$）时，便将罚刚度翻倍（$\kappa_{\mathrm{M}} \leftarrow 2 \kappa_{\mathrm{M}}$），重新计算当前能量记录并继续牛顿迭代，如此循环直至牛顿步残差与所有边界条件残差同时满足收敛准则。
+
+\begin{remark}[极端挤压下的数值考量]
+  \label{rm:lec11:numerical_issues}
+  在双精度浮点数运算下，由于高刚度罚势能项的海森矩阵是纯对角矩阵，将 $\kappa_{\mathrm{M}}$ 初始化在 $10^6$ 以下通常便已十分稳健。然而，如果场景中设定了物理上无法相容的刚性夹逼运动，导致即使 $\kappa_{\mathrm{M}}$ 倍增至 $10^{10}$ 以上仍有部分 BC 节点无法到位，极其刚硬的罚函数项与极近距离下的接触对数障碍项发生剧烈对抗，便可能因浮点舍入误差导致优化停滞。不过，这种情况仅会出现在远比\cref{fig:lec2:contact_and_friction} 左图漏斗挤压测试更加极端的病态过约束场景中。
+\end{remark}
+
+\section{案例研究：顶板挤压正方形*}
+\label{sec:ch11-compress-square}
+
+下面我们通过模拟一块不断下降的水平顶板（ceiling）挤压地面上的弹性正方形，完整演示运动边界条件的实现。本节完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{5\_mov\_dirichlet} 目录；
+  \item MUDA（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/5\_mov\_dirichlet} 目录。
+\end{itemize}
+
+场景中的顶板建模为一个外法向朝下（$\vn = (0, -1)\T$）的半空间，正方形各节点到顶板的有符号距离仍可由一般半空间距离公式（\cref{eq:lec7:half_space_dist}）直接给出。为了对顶板应用上述罚函数法并在滤波线搜索中联合检测顶板与正方形的相对碰撞运动，需要将顶板的位置本身也纳入全局求解自由度向量 $x$ 中！
+
+沿用\cref{ch:case-study-square-on-slope} 的表示方式，我们选取顶板平面上的参考原点 $\vect{o}$ 作为新增节点自由度追加在正方形节点数组 \texttt{x} 的末尾（索引为 \texttt{len(x) - 1}，即 \texttt{(n\_seg + 1) * (n\_seg + 1)}）：
+
+\begin{lstlisting}[language=Python,caption={将顶板原点追加为系统自由度（\texttt{simulator.py}）},label={imp:lec11:ceiling_dof}]
+[x, e] = square_mesh.generate(side_len, n_seg)      # node positions and edge node indices
+x = np.append(x, [[0.0, side_len * 0.6]], axis=0)   # ceil origin (with normal [0.0, -1.0])
+\end{lstlisting}
+
+初始时刻顶板紧邻放置在弹性正方形正上方 $y = 0.6$ 处（见\cref{fig:lec11:compress_square} 最左帧）；按后续质量均匀初始化代码，该顶板自由度会自动获得与正方形单个节点相同的等效质量。
+
+注意此时顶板原点 $\vect{o}$ 与正方形节点 $\vx$ 均为优化变量，两者之间的距离及其关于局部堆叠变量 $[\vx\T,\ \vect{o}\T]\T$ 的导数为：
+\[
+  d(\vx, \vect{o}) = \vn\T (\vx - \vect{o}), \quad
+  \grad d(\vx, \vect{o}) =
+  \begin{bmatrix}
+    \vn \\
+    -\vn
+  \end{bmatrix}, \quad
+  \grad^2 d(\vx, \vect{o}) = \vzero.
+\]
+据此，我们在原有水平地面接触障碍的基础上，补充顶板与正方形各节点（\texttt{0} 至 \texttt{len(x) - 2}）之间的障碍势能值、梯度（同时累加在节点 \texttt{i} 与顶板 \texttt{-1} 上，符号相反）、海森矩阵（$2 \times 2$ 节点对耦合块）以及基于相对位移 \texttt{p[i] - p[-1]} 的 CCD 初始步长计算：
+
+\begin{lstlisting}[language=Python,caption={顶板接触障碍势能值（\texttt{BarrierEnergy.py}）},label={imp:lec11:barrier_val}]
+    n = np.array([0.0, -1.0])
+    for i in range(0, len(x) - 1):
+        d = n.dot(x[i] - x[-1])
+        if d < dhat:
+            s = d / dhat
+            sum += contact_area[i] * dhat * kappa / 2 * (s - 1) * math.log(s)
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={顶板接触障碍梯度（\texttt{BarrierEnergy.py}）},label={imp:lec11:barrier_grad}]
+    n = np.array([0.0, -1.0])
+    for i in range(0, len(x) - 1):
+        d = n.dot(x[i] - x[-1])
+        if d < dhat:
+            s = d / dhat
+            local_grad = contact_area[i] * dhat * (kappa / 2 * (math.log(s) / dhat + (s - 1) / d)) * n
+            g[i] += local_grad
+            g[-1] -= local_grad
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={顶板接触障碍海森矩阵（\texttt{BarrierEnergy.py}）},label={imp:lec11:barrier_hess}]
+    n = np.array([0.0, -1.0])
+    for i in range(0, len(x) - 1):
+        d = n.dot(x[i] - x[-1])
+        if d < dhat:
+            local_hess = contact_area[i] * dhat * kappa / (2 * d * d * dhat) * (d + dhat) * np.outer(n, n)
+            index = [i, len(x) - 1]
+            for nI in range(0, 2):
+                for nJ in range(0, 2):
+                    for c in range(0, 2):
+                        for r in range(0, 2):
+                            IJV[0].append(index[nI] * 2 + r)
+                            IJV[1].append(index[nJ] * 2 + c)
+                            IJV[2] = np.append(IJV[2], ((-1) ** (nI != nJ)) * local_hess[r, c])
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={顶板相对运动连续碰撞检测（\texttt{BarrierEnergy.py}）},label={imp:lec11:barrier_ccd}]
+    n = np.array([0.0, -1.0])
+    for i in range(0, len(x) - 1):
+        p_n = (p[i] - p[-1]).dot(n)
+        if p_n < 0:
+            alpha = min(alpha, 0.9 * n.dot(x[i] - x[-1]) / -p_n)
+\end{lstlisting}
+
+随后，我们在顶板自由度（节点索引 \texttt{(n\_seg + 1) * (n\_seg + 1)}）上施加运动狄利克雷边界条件，赋予其竖直向下的恒定速度 $(0, -0.5)\,\mathrm{m/s}$，并设定当顶板下降至极限高度 $y = -0.6$（此时与 $y = -1.0$ 地面间距仅剩 $0.4\,\mathrm{m}$）时停止继续下压：
+
+\begin{lstlisting}[language=Python,caption={运动狄利克雷边界条件参数设置（\texttt{simulator.py}）},label={imp:lec11:dbc_setup}]
+DBC = [(n_seg + 1) * (n_seg + 1)]       # dirichlet node index
+DBC_v = [np.array([0.0, -0.5])]         # dirichlet node velocity
+DBC_limit = [np.array([0.0, -0.6])]     # dirichlet node limit position
+\end{lstlisting}
+
+接着，按照\cref{eq:lec11:DBC_penalty} 编写控制顶板运动的二次弹簧罚势能模块 \texttt{SpringEnergy.py}（直接累加到增量势中，注意在 \texttt{time\_integrator.py} 中该罚势能与惯性项同量纲，无需再额外乘 $h^2$）：
+
+\begin{lstlisting}[language=Python,caption={运动边界二次罚势能实现（\texttt{SpringEnergy.py}）},label={imp:lec11:spring_energy}]
+import numpy as np
+
+def val(x, m, DBC, DBC_target, k):
+    sum = 0.0
+    for i in range(0, len(DBC)):
+        diff = x[DBC[i]] - DBC_target[i]
+        sum += 0.5 * k * m[DBC[i]] * diff.dot(diff)
+    return sum
+
+def grad(x, m, DBC, DBC_target, k):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(DBC)):
+        g[DBC[i]] = k * m[DBC[i]] * (x[DBC[i]] - DBC_target[i])
+    return g
+
+def hess(x, m, DBC, DBC_target, k):
+    IJV = [[0] * 0, [0] * 0, np.array([0.0] * 0)]
+    for i in range(0, len(DBC)):
+        for d in range(0, 2):
+            IJV[0].append(DBC[i] * 2 + d)
+            IJV[1].append(DBC[i] * 2 + d)
+            IJV[2] = np.append(IJV[2], k * m[DBC[i]])
+    return IJV
+\end{lstlisting}
+
+接下来在时间积分器中整合目标位置更新、边界满足度检查、按需自由度消去以及罚刚度自适应调整（罚刚度系数存放在列表 \texttt{DBC\_stiff} 中以便跨时间步传递热启动）：在每个时间步开始时，若运动 DBC 节点尚未抵达预设终点 \texttt{DBC\_limit}，则将其本步目标位置设为 $\xn_k + h \vv_{\mathrm{DBC}, k}$，否则保持在当前位置静止：
+
+\begin{lstlisting}[language=Python,caption={时间步初计算各运动 DBC 节点的目标位置（\texttt{time\_integrator.py}）},label={imp:lec11:dbc_initialization}]
+    DBC_target = [] # target position of each DBC in the current time step
+    for i in range(0, len(DBC)):
+        if (DBC_limit[i] - x_n[DBC[i]]).dot(DBC_v[i]) > 0:
+            DBC_target.append(x_n[DBC[i]] + h * DBC_v[i])
+        else:
+            DBC_target.append(x_n[DBC[i]])
+\end{lstlisting}
+
+进入牛顿循环后，在每次求解搜索方向前，先检查各个 DBC 节点的速度残差是否已经小于容差 \texttt{tol}，将结果记录在布尔数组 \texttt{DBC\_satisfied} 中：
+
+\begin{lstlisting}[language=Python,caption={检查运动 DBC 节点是否已抵达目标位置（\texttt{time\_integrator.py}）},label={imp:lec11:dbc_check}]
+    # check whether each DBC is satisfied
+    DBC_satisfied = [False] * len(x)
+    for i in range(0, len(DBC)):
+        if LA.norm(x[DBC[i]] - DBC_target[i]) / h < tol:
+            DBC_satisfied[DBC[i]] = True
+\end{lstlisting}
+
+然后，\textbf{仅对当前已经满足目标位置精度的 DBC 节点}实施自由度消去：
+
+\begin{lstlisting}[language=Python,caption={对已到位的 DBC 节点执行按需自由度消去（\texttt{time\_integrator.py}）},label={imp:lec11:dof_elimination}]
+    # eliminate DOF if it's a satisfied DBC by modifying gradient and Hessian for DBC:
+    for i, j in zip(*projected_hess.nonzero()):
+        if (is_DBC[int(i / 2)] & DBC_satisfied[int(i / 2)]) | (is_DBC[int(j / 2)] & DBC_satisfied[int(j / 2)]):
+            projected_hess[i, j] = (i == j)
+    for i in range(0, len(x)):
+        if is_DBC[i] & DBC_satisfied[i]:
+            reshaped_grad[i * 2] = reshaped_grad[i * 2 + 1] = 0.0
+    return [spsolve(projected_hess, -reshaped_grad).reshape(len(x), 2), DBC_satisfied]
+\end{lstlisting}
+
+同时，在外层牛顿终止条件中联合检查 \texttt{DBC\_satisfied}：若搜索方向步长残差已满足容差但仍有 DBC 节点未到位，则将罚刚度 \texttt{DBC\_stiff[0]} 翻倍并更新基准能量 \texttt{E\_last}，继续推进优化直至全部边界条件严格满足：
+
+\begin{lstlisting}[language=Python,caption={联合收敛判定与自适应罚刚度翻倍（\texttt{time\_integrator.py}）},label={imp:lec11:convergence_criteria}]
+    [p, DBC_satisfied] = search_dir(x, e, x_tilde, m, l2, k, n, o, contact_area, (x - x_n) / h, mu_lambda, is_DBC, DBC, DBC_target, DBC_stiff[0], tol, h)
+    while (LA.norm(p, inf) / h > tol) | (sum(DBC_satisfied) != len(DBC)):   # also check whether all DBCs are satisfied
+        print('Iteration', iter, ':')
+        print('residual =', LA.norm(p, inf) / h)
+
+        if (LA.norm(p, inf) / h <= tol) & (sum(DBC_satisfied) != len(DBC)):
+            # increase DBC stiffness and recompute energy value record
+            DBC_stiff[0] *= 2
+            E_last = IP_val(x, e, x_tilde, m, l2, k, n, o, contact_area, (x - x_n) / h, mu_lambda, DBC, DBC_target, DBC_stiff[0], h)
+\end{lstlisting}
+
+运行仿真，即可观察到弹性正方形先落到地面上，随后被不断下压的顶板剧烈压缩至原高度的 $40\%$，如\cref{fig:lec11:compress_square} 所示。仔细观察最右侧的最终静止帧可以发现：在极端压缩下，尽管所有节点都严格停留在顶板与地面之间而未穿透边界，但正方形网格内部的弹簧单元发生了折叠\term{翻转}{inversion}（第二排节点被压到了第三排节点上方）。这是质点-弹簧弹性模型的固有缺陷——边长弹簧只能约束两点间距离，无法阻止二维/三维体积元发生定向翻转。在接下来的第三部分（超弹性力学）中，我们将学习如何在有限元离散下构建具有体积障碍性质的连续介质超弹性模型（如 Neo-Hookean 模型），运用与本章无穿透接触如出一辙的障碍与滤波线搜索思想，彻底杜绝单元翻转伪影！
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch11/compress_square.tikz}}
+  \caption[运动顶板挤压弹性正方形的仿真结果]{\textbf{运动顶板挤压弹性正方形的仿真结果。}正方形落到地面后被持续下降的运动顶板剧烈挤压，严格保持在上下边界之间无穿透，但内部质点-弹簧网格在极限压缩下出现了单元翻转现象。}
+  \label{fig:lec11:compress_square}
+\end{figure}
+
+\section{小结}
+\label{sec:ch11-summary}
+
+本章介绍了在不引发几何穿透的前提下稳健处理运动边界条件的\textbf{自适应罚函数法}，其核心机制包括四个紧密配合的环节：
+\begin{itemize}
+  \item 在增量势中为尚未到达目标位置的运动 DBC 节点添加按节点质量加权的二次弹簧罚势能；
+  \item 当内层牛顿迭代收敛但边界残差仍未达标时，自适应倍增罚刚度系数；
+  \item 对在迭代中途已充分接近目标位置的 BC 节点，即时切换为自由度消去法锁定其位置；
+  \item 将所有 BC 节点到位作为牛顿外层终止的必要条件，确保时间步结束时所有边界条件严格满足。
+\end{itemize}
+
+为了解决本章挤压案例中暴露出的质点-弹簧单元翻转伪影，必须引入在体积趋零时发散至无穷大的障碍型连续介质弹性势能；而在使用此类障碍型超弹性模型时，本章所建立的运动边界罚函数法同样不可或缺——因为若在步初直接强行瞬移边界节点，会直接造成有限元单元体积变为负值（翻转）而使对数体积障碍失效。在接下来的第三部分中，我们将正式迈入连续介质\textbf{超弹性力学}（Hyperelasticity），系统学习现代固体仿真中取代质点-弹簧系统的核心本构理论。

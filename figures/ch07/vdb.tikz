@@ -1,0 +1,66 @@
+\begin{tikzpicture}[
+  x=1.35cm,
+  y=1.35cm,
+  gridline/.style={black, line width=0.95pt},
+  dimline/.style={black, line width=0.65pt},
+  sdflabel/.style={font=\footnotesize, anchor=south west, inner sep=2pt},
+]
+  \definecolor{vdbblue}{RGB}{24,163,245}
+
+  % Left: precomputed signed distances on grid nodes
+  \begin{scope}[shift={(0,0)}]
+    \fill[vdbblue] (2,2) circle[radius=1.7];
+
+    \foreach \k in {0,1,2} {
+      \draw[gridline] (\k,-0.25) -- (\k,2.25);
+      \draw[gridline] (-0.25,\k) -- (2.25,\k);
+    }
+
+    \fill[black] (2,2) circle[radius=2.3pt];
+    \draw[black, dashed, line width=0.95pt] (2,2) -- ({2 + 1.7*cos(-38)},{2 + 1.7*sin(-38)})
+      node[pos=0.58, above right=1pt, font=\footnotesize] {$r = 1.7$};
+
+    \node[sdflabel] at (0,2) {$0.3$};
+    \node[sdflabel] at (1,2) {$-0.7$};
+    \node[sdflabel] at (2,2) {$-1.7$};
+    \node[sdflabel] at (0,1) {$0.5$};
+    \node[sdflabel] at (1,1) {$-0.3$};
+    \node[sdflabel] at (2,1) {$-0.7$};
+    \node[sdflabel] at (0,0) {$1.1$};
+    \node[sdflabel] at (1,0) {$0.5$};
+    \node[sdflabel] at (2,0) {$0.3$};
+
+    \draw[dimline] (0,-0.45) -- (1,-0.45);
+    \draw[dimline] (0,-0.52) -- (0,-0.38);
+    \draw[dimline] (1,-0.52) -- (1,-0.38);
+    \node[below=2pt, font=\footnotesize] at (0.5,-0.45) {$\Delta x = 1$};
+  \end{scope}
+
+  % Right: bilinearly interpolated zero level set
+  \begin{scope}[shift={(4.45,0)}]
+    \foreach \k in {0,1,2} {
+      \draw[gridline] (\k,-0.25) -- (\k,2.25);
+      \draw[gridline] (-0.25,\k) -- (2.25,\k);
+    }
+
+    \draw[vdbblue, line width=1.45pt, line join=round]
+      (0.300,2.220) -- (0.300,2.000) -- (0.625,1.000) -- (1.000,0.625) -- (2.000,0.300) -- (2.220,0.300);
+
+    \fill[black] (2,2) circle[radius=2.3pt];
+
+    \node[sdflabel] at (0,2) {$0.3$};
+    \node[sdflabel] at (1,2) {$-0.7$};
+    \node[sdflabel] at (2,2) {$-1.7$};
+    \node[sdflabel] at (0,1) {$0.5$};
+    \node[sdflabel] at (1,1) {$-0.3$};
+    \node[sdflabel] at (2,1) {$-0.7$};
+    \node[sdflabel] at (0,0) {$1.1$};
+    \node[sdflabel] at (1,0) {$0.5$};
+    \node[sdflabel] at (2,0) {$0.3$};
+
+    \draw[dimline] (0,-0.45) -- (1,-0.45);
+    \draw[dimline] (0,-0.52) -- (0,-0.38);
+    \draw[dimline] (1,-0.52) -- (1,-0.38);
+    \node[below=2pt, font=\footnotesize] at (0.5,-0.45) {$\Delta x = 1$};
+  \end{scope}
+\end{tikzpicture}

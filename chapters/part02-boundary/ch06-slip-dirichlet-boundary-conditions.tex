@@ -1,0 +1,259 @@
+\chapter{滑移狄利克雷边界条件}
+\label{ch:slip-dirichlet-boundary-conditions}
+
+即便在时间步开始时已经得到满足，一般的滑移狄利克雷边界条件（slip DBC）依然面临独特的求解挑战。与黏着 DBC 不同，一般滑移 DBC 的约束雅可比矩阵并非由单位矩阵块构成，因此无法直接套用\cref{sec:ch05-dof-elimination} 介绍的自由度消去法。为了解决这一难题，我们可以采用\term{换基}{change-of-basis}策略。
+
+在深入一般情形之前，先考察一类特殊的滑移 DBC——\term{轴对齐}{axis-aligned}滑移 DBC——将极具启发性，并为我们处理更广泛的滑移边界条件奠定基础。
+
+\section{轴对齐滑移狄利克雷边界条件}
+\label{sec:ch06-axis-aligned}
+
+轴对齐滑移狄利克雷边界条件将特定节点的运动限制在与坐标轴对齐的线性子空间内，例如平行于 $x$ 轴的直线或平行于 $yz$ 平面的平面。轴对齐滑移 DBC 的一大优势在于：其约束雅可比矩阵的结构与黏着 DBC 十分相似（每行仅有一个单自由度上的非零单位元），因此可以直接沿用相同的自由度消去法高效处理。
+
+\begin{example}[轴对齐滑移狄利克雷边界条件]
+  \label{exp:lec6:axis_aligned_slip_DBC}
+  考虑前文滑移 DBC 示例（\cref{exp:lec5:slip}）中的二维两节点系统。若要施加滑移 DBC，将坐标为 $(x_{11}, x_{12})$ 的第一个节点限制在水平直线 $y = 3$ 上运动，可将该约束表示为线性等式：
+  \[
+    \begin{bmatrix}
+      0 & 1 & 0 & 0
+    \end{bmatrix}
+    \begin{bmatrix}
+      x_{11} \\
+      x_{12} \\
+      x_{21} \\
+      x_{22}
+    \end{bmatrix}
+    = 3.
+  \]
+  与黏着 DBC 类似，在某时间步内，若该滑移 DBC 在步初已经满足，且某次迭代中有
+  \[
+    H = \begin{bmatrix}
+      4 & -1 & -1 & -1 \\
+      -1 & 4 & -1 & -1 \\
+      -1 & -1 & 4 & -1 \\
+      -1 & -1 & -1 & 4
+    \end{bmatrix}, \quad \text{以及} \quad
+    g = \begin{bmatrix}
+      1 \\
+      2 \\
+      3 \\
+      4
+    \end{bmatrix},
+  \]
+  则我们可以直接求解修正后的线性系统：
+  \[
+    \begin{bmatrix}
+      4 & 0 & -1 & -1 \\
+      0 & 1 & 0 & 0 \\
+      -1 & 0 & 4 & -1 \\
+      -1 & 0 & -1 & 4
+    \end{bmatrix}
+    \begin{bmatrix}
+      \Delta x_{11} \\
+      \Delta x_{12} \\
+      \Delta x_{21} \\
+      \Delta x_{22}
+    \end{bmatrix}
+    =
+    \begin{bmatrix}
+      -1 \\
+      0 \\
+      -3 \\
+      -4
+    \end{bmatrix},
+  \]
+  以获得搜索方向。由此解出的 $\Delta x_{12} = 0$，由于第一个节点的 $y$ 坐标保持不变，对于任意线搜索步长，该节点都将严格停留在直线 $y = 3$ 上。
+\end{example}
+
+\section{变量替换}
+\label{sec:ch06-change-of-vars}
+
+\subsection{一般滑移 DBC 与直接自由度消去的困难}
+\label{subsec:ch06-challenges}
+
+当面对非轴对齐滑移 DBC 等一般线性等式约束时，直接应用自由度消去法会遇到阻碍，这在 $A A\T$ 不再是 $m \times m$ 单位矩阵时尤为明显。根据 KKT 方程组（\cref{eq:lec5:BC_KKT}），若消去拉格朗日乘子向量 $\lambda$，可得：
+\begin{equation}
+  \label{eq:lec6:slipBC_lambda}
+  \lambda = -(A A\T)\inv A H \Delta x - (A A\T)\inv A g.
+\end{equation}
+将\cref{eq:lec6:slipBC_lambda} 代回 KKT 系统，得到：
+\begin{equation}
+  \label{eq:lec6:slipBC_lambda_solved}
+  \bigl(I - A\T (A A\T)\inv A\bigr) H \Delta x = \bigl(I - A\T (A A\T)\inv A\bigr)(-g).
+\end{equation}
+这同样导出一个欠约束系统。但此处的核心困难在于：投影矩阵 $I - A\T (A A\T)\inv A$ 不再具有简单的坐标轴置零结构，无法像轴对齐情形那样直接抽取或就地替换单个自由度行列来获得等价的非奇异系统并同时满足约束。这使得直接应用自由度消去法对一般滑移 DBC 不再适用。
+
+\subsection{利用奇异值分解简化约束}
+\label{subsec:ch06-svd}
+
+我们的解决思路是通过\term{变量替换}{change of variables}将原有自由度变换到一组新的变量基下，使约束在新坐标系中恢复如黏着或轴对齐 DBC 般简洁的形式。为此，我们对约束雅可比矩阵 $A$ 执行\term{奇异值分解}{Singular Value Decomposition, SVD}：
+\[
+  A = U S V\T,
+\]
+其中 $U$ 为 $m \times m$ 正交矩阵，$V$ 为 $dn \times dn$ 正交矩阵，$S$ 为 $m \times dn$ 对角矩阵。
+
+定义新变量 $y = V\T \Delta x$，可将原 KKT 方程组（\cref{eq:lec5:BC_KKT}）等价改写为：
+\begin{equation}
+  \label{eq:lec6:BC_KKT_SVD}
+  \begin{bmatrix}
+    V\T H V & S\T \\
+    S & 0
+  \end{bmatrix}
+  \begin{bmatrix}
+    y \\
+    \lambda'
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    -V\T g \\
+    0
+  \end{bmatrix},
+\end{equation}
+其中变换后的乘子为 $\lambda' = U\T \lambda$。值得注意的是，此时非对角块上的约束矩阵变成了对角矩阵 $S$，因而可以直接对 $y$ 应用自由度消去法！解出 $y$ 之后，只需通过一次矩阵-向量乘法 $\Delta x = V y$ 即可轻松恢复原搜索方向 $\Delta x$。
+
+\begin{remark}[使用 SVD 进行自由度消去的局限性]
+  \label{rem:lec6:SVD_limitations}
+  虽然我们借助奇异值分解（SVD）阐明了换基消去的核心思想，但在实际应用中必须认识到直接对大规模矩阵执行全局 SVD 的局限性，主要体现在以下两方面：
+  \begin{enumerate}
+    \item \textbf{大规模矩阵的计算不可行性}：对维数庞大的全局约束矩阵直接进行 SVD 计算代价极高，往往在实践中不可行。
+    \item \textbf{破坏稀疏性与求解效率}：增量势的海森矩阵 $H$ 通常具有良好的稀疏性，因而在仿真中能够高效地进行矩阵分解与线性求解；然而，如果全局 SVD 产生的正交矩阵 $V$ 是稠密的，那么变换后的矩阵 $V\T H V$ 也会变为稠密矩阵，不仅拖慢矩阵变换本身，更会大幅增加线性求解的计算开销。
+  \end{enumerate}
+
+  需要指出的是，新基向量组（即矩阵 $V$ 的各列）只需满足线性无关，并非必须两两标准正交。这一洞察为处理一般耦合线性等式约束开辟了道路：通过寻找稀疏基矩阵来保持变换后系统的稀疏性与计算效率，具体实例可参见文献~\cite{chen2022unified}。
+\end{remark}
+
+\section{一般滑移狄利克雷边界条件}
+\label{sec:ch06-general-slip-dbc}
+
+幸运的是，对于滑移 DBC 这类在各个节点之间相互解耦的约束，SVD 所得到的全局矩阵 $U$ 和 $V$ 天然具有分块对角结构，可以通过解析流程逐节点高效地显式构造，完全无需执行全局数值 SVD。
+
+以三维空间中节点 $i$ 处的平面滑移 DBC 为例，其位置约束可写为：
+\[
+  \vn_i\T (\vx_i - \vx_i') = 0,
+\]
+其中 $\vn_i$ 是节点 $i$ 所滑移平面的单位法向量，$\vx_i'$ 是该平面上的任意已知点。正如\cref{eq:lec5:BC_dx} 附近所讨论的，若在时间步开始时节点 $i$ 已经位于该平面上，则搜索方向约束简化为：
+\[
+  \vn_i\T \Delta \vx_i = 0.
+\]
+对行向量 $\vn_i\T$ 进行奇异值分解，可得：
+\begin{equation}
+  \label{eq:lec6:BC_normal_SVD}
+  \vn_i\T = \mU_i \mS_i \mV_i\T = 1
+  \begin{bmatrix}
+    1 & 0 & 0
+  \end{bmatrix}
+  \begin{bmatrix}
+    \vn_i\T \\
+    \vect{m}_i\T \\
+    \vect{l}_i\T
+  \end{bmatrix},
+\end{equation}
+其中单位向量 $\vn_i$、$\vect{m}_i$ 和 $\vect{l}_i$ 共同构成三维空间的一组\term{标准正交基}{orthonormal basis}。
+
+由此可以清楚地看出，在全局层面上：$U$ 就是一个 $m \times m$ 单位矩阵；$S$ 是一个 $m \times dn$ 选择矩阵，其每一行仅在对应滑移 BC 节点的第一个局部自由度列上取值为 $1$，其余元素为 $0$；而 $V$ 则是一个 $dn \times dn$ 分块对角矩阵——仅在滑移 BC 节点对应的对角块上为 $d \times d$ 正交矩阵 $\mV_i$，其余节点对应的对角块均为 $d \times d$ 单位矩阵。
+
+由已知的单位法向量 $\vn_i$ 构造切向基向量 $\vect{m}_i$ 和 $\vect{l}_i$ 有无穷多种取法。一种简洁的程序化构造方式是：先取 $\vect{m}_i$ 为 $\vn_i \times \begin{bmatrix} 1 & 0 & 0 \end{bmatrix}\T$（若 $\vn_i$ 与 $\begin{bmatrix} 1 & 0 & 0 \end{bmatrix}\T$ 近似共线，则改用 $\vn_i \times \begin{bmatrix} 0 & 1 & 0 \end{bmatrix}\T$）并加以单位化，再令 $\vect{l}_i = \vn_i \times \vect{m}_i$。
+
+在组装变换后的线性系统时：
+\begin{itemize}
+  \item 计算右端项 $V\T(-g)$ 时，只需对每个滑移 BC 节点 $i$ 用 $\mV_i\T = \begin{bmatrix} \vn_i\T \\ \vect{m}_i\T \\ \vect{l}_i\T \end{bmatrix}$ 左乘局部负梯度 $-\vg_i$；
+  \item 计算系数矩阵 $V\T H V$ 时，先对 $H$ 的第 $i$ 个分块行上的所有 $d \times d$ 子块左乘 $\mV_i\T$ 得到 $V\T H$，再对 $V\T H$ 的第 $i$ 个分块列上的所有子块右乘 $\mV_i = \begin{bmatrix} \vn_i & \vect{m}_i & \vect{l}_i \end{bmatrix}$。
+\end{itemize}
+最后，对变换后的系统（\cref{eq:lec6:BC_KKT_SVD}）应用自由度消去法求解 $y$，即在满足受约束分量 $S y = 0$ 的条件下求解：
+\begin{equation}
+  \label{eq:lec6:BC_normal_SVD_lambda_solved}
+  (I - S\T S) V\T H V y = (I - S\T S)(-V\T g),
+\end{equation}
+再通过同样逐节点分块执行的运算 $\Delta x = V y$ 即可恢复原空间中的搜索方向 $\Delta x$。
+
+\begin{example}[一般滑移狄利克雷边界条件]
+  \label{exp:lec6:general_slip_DBC_example}
+  仍考虑前文滑移 DBC 示例（\cref{exp:lec5:slip}）中的二维两节点系统。若要将第一个节点 $(x_{11}, x_{12})$ 限制在直线 $3x + 4y = 2$ 上滑动，该滑移 DBC 可表示为：
+  \[
+    \begin{bmatrix}
+      3 & 4 & 0 & 0
+    \end{bmatrix}
+    \begin{bmatrix}
+      x_{11} \\
+      x_{12} \\
+      x_{21} \\
+      x_{22}
+    \end{bmatrix}
+    = 2.
+  \]
+  将法向 $(3, 4)\T$ 单位化后，可构造如下换基矩阵（注意单位化后约束等价于 $0.6 x_{11} + 0.8 x_{12} = 0.4$）：
+  \[
+    U = 1, \quad
+    S = \begin{bmatrix}
+      1 & 0 & 0 & 0
+    \end{bmatrix}, \quad
+    V\T = \begin{bmatrix}
+      0.6 & 0.8 &   &   \\
+      -0.8 & 0.6 &  &   \\
+          &     & 1 &   \\
+          &     &   & 1
+    \end{bmatrix}.
+  \]
+  在某时间步内，若该滑移 DBC 在步初已经满足，且某次迭代中有
+  \[
+    H = \begin{bmatrix}
+      4 & -1 & -1 & -1 \\
+      -1 & 4 & -1 & -1 \\
+      -1 & -1 & 4 & -1 \\
+      -1 & -1 & -1 & 4
+    \end{bmatrix}, \quad \text{以及} \quad
+    g = \begin{bmatrix}
+      1 \\
+      2 \\
+      3 \\
+      4
+    \end{bmatrix},
+  \]
+  则可计算出变换后的海森矩阵与梯度：
+  \[
+    V\T H V = \begin{bmatrix}
+      3.04 & 0.28 & -1.4 & -1.4 \\
+      0.28 & 4.96 &  0.2 &  0.2 \\
+      -1.4 & 0.2  &  4   & -1   \\
+      -1.4 & 0.2  & -1   &  4
+    \end{bmatrix}, \quad \text{以及} \quad
+    V\T g = \begin{bmatrix}
+      2.2 \\
+      0.4 \\
+      3   \\
+      4
+    \end{bmatrix},
+  \]
+  进而对第一个自由度实施消去，求解如下 SPD 线性方程组得到 $y$：
+  \[
+    \begin{bmatrix}
+      1 & 0    &  0  &  0 \\
+      0 & 4.96 & 0.2 & 0.2 \\
+      0 & 0.2  &  4  & -1 \\
+      0 & 0.2  & -1  &  4
+    \end{bmatrix}
+    \begin{bmatrix}
+      y_{11} \\
+      y_{12} \\
+      y_{21} \\
+      y_{22}
+    \end{bmatrix}
+    =
+    \begin{bmatrix}
+      0    \\
+      -0.4 \\
+      -3   \\
+      -4
+    \end{bmatrix}.
+  \]
+  由解出的 $y$（其中 $y_{11} = 0$）计算 $\Delta x = V y$，必然满足 $3 \Delta x_{11} + 4 \Delta x_{12} = 0$，从而保证对于任意线搜索步长，第一个节点都严格停留在直线 $3x + 4y = 2$ 上。
+\end{example}
+
+\section{小结}
+\label{sec:ch06-summary}
+
+本章展示了通过变量换基，一般滑移狄利克雷边界条件（slip DBC）同样可以像轴对齐滑移 DBC 一样，借助自由度消去法高效求解。
+
+尽管从理论上可以利用奇异值分解（SVD）为任意一般线性等式约束寻找变换基，但对大规模复杂耦合约束直接执行全局 SVD 在计算上往往不可行。不过，针对逐节点解耦的滑移 DBC 约束，我们可以直接设计解析的程序化流程逐节点构造局部正交基，既保持了海森矩阵的分块稀疏结构，又避免了全局矩阵分解开销。
+
+至此，我们的讨论一直聚焦于维持仿真中在时间步初已经满足的狄利克雷边界条件。从下一章开始，我们将转向探讨离散点与解析曲面之间的无穿透接触与摩擦建模；此外，在本部分最后一章中，我们还将重新回到时间步初尚未满足 DBC 的运动边界情形。

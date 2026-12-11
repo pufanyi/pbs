@@ -1,0 +1,40 @@
+\begin{tikzpicture}[
+  x=1.15cm,
+  y=1.15cm,
+  vecarrow/.style={black, line width=1.6pt, -{Stealth[length=7.5pt, width=5.8pt]}},
+  fricarrow/.style={fricorange, line width=1.7pt, -{Stealth[length=7.5pt, width=5.8pt]}},
+]
+  \definecolor{fricteal}{RGB}{66,162,162}
+  \definecolor{fricorange}{RGB}{242,138,18}
+
+  % Underlying sphere
+  \fill[black!40] (0.92,-0.32) circle[radius=1.24];
+
+  % Tilted tangent plane T_k centered near contact point (0, 0)
+  \fill[fricteal, fill opacity=0.76]
+    (-0.02,1.48) -- (1.08,0.80) -- (0.02,-1.40) -- (-1.08,-0.72) -- cycle;
+  \draw[white, line width=0.95pt]
+    (-0.02,1.48) -- (1.08,0.80) -- (0.02,-1.40);
+
+  % Coulomb friction disk (foreshortened ellipse in tangent plane, major axis at 64 deg = rotate -26)
+  \draw[fricorange, dashed, line width=1.75pt, rotate=-26]
+    (0,0) ellipse[x radius=0.56, y radius=0.86];
+
+  % Outward normal n_k (angle 154 deg, orthogonal to plane direction 64 deg)
+  \draw[vecarrow] (0,0) -- (-1.06,0.517);
+  \node[left=2pt, font=\large] at (-1.04,0.46) {$\vn_k$};
+
+  % Relative sliding velocity v_k (angle 64 deg, lying in T_k)
+  \draw[vecarrow] (0,0) -- (0.58,1.19);
+  \node[above right=0pt, font=\large] at (0.48,1.14) {$\vv_k$};
+
+  % Opposing friction force F_k (angle 244 deg, reaching friction disk boundary)
+  \draw[fricarrow] (0,0) -- (-0.377,-0.773);
+  \node[text=fricorange, font=\large] at (-0.60,-1.14) {$F_k$};
+
+  % Tangent plane label T_k
+  \node[text=fricteal!90!black, font=\large] at (-0.52,1.46) {$T_k$};
+
+  % Contact point
+  \fill[black] (0,0) circle[radius=0.17];
+\end{tikzpicture}
