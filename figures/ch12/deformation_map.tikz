@@ -1,0 +1,63 @@
+\begin{tikzpicture}[
+  x=1.15cm,
+  y=1.15cm,
+  domain fill/.style={fill=domblue!18, draw=domblue, line width=1.45pt},
+  pt/.style={fill=black, circle, inner sep=0pt, minimum size=4.6pt},
+  seg/.style={black, line width=1.2pt},
+  maparrow/.style={black, line width=1.5pt, -{Stealth[length=8pt, width=6pt]}},
+]
+  \definecolor{domblue}{RGB}{25,35,235}
+
+  % Reference domain Omega^0
+  \path[domain fill]
+    plot[smooth cycle, tension=0.78] coordinates {
+      (0.00, 1.95)
+      (-1.12, 1.30)
+      (-1.25, 0.15)
+      (-0.82,-1.05)
+      (-0.55,-1.95)
+      (0.20,-2.18)
+      (0.88,-1.65)
+      (1.08,-0.65)
+      (1.26, 0.55)
+      (0.95, 1.55)
+    };
+  \node[font=\Large] at (0.02,-1.68) {$\Omega^0$};
+
+  \coordinate (X1) at (0.02,-0.58);
+  \coordinate (X2) at (0.02, 0.72);
+  \draw[seg] (X1) -- (X2);
+  \node[pt] at (X1) {};
+  \node[pt] at (X2) {};
+  \node[left=4pt, font=\large] at (X1) {$\vx_1^0$};
+  \node[left=4pt, font=\large] at (X2) {$\vx_2^0$};
+
+  % Deformed domain Omega
+  \begin{scope}[shift={(3.95,0.02)}]
+    \path[domain fill]
+      plot[smooth cycle, tension=0.78] coordinates {
+        (1.05, 1.92)
+        (-0.18, 1.48)
+        (-0.98, 0.45)
+        (-1.22,-0.75)
+        (-1.42,-1.72)
+        (-0.85,-2.22)
+        (0.05,-1.80)
+        (0.75,-0.82)
+        (1.52, 0.42)
+        (1.72, 1.45)
+      };
+    \node[font=\Large] at (-0.65,-1.68) {$\Omega$};
+
+    \coordinate (x1) at (-0.18,-0.58);
+    \coordinate (x2) at (0.44, 0.72);
+    \draw[seg] (x1) -- (x2);
+    \node[pt] at (x1) {};
+    \node[pt] at (x2) {};
+    \node[right=4pt, font=\large] at (x1) {$\vx_1$};
+    \node[right=4pt, font=\large] at (x2) {$\vx_2$};
+  \end{scope}
+
+  % Deformation gradient arrow F
+  \draw[maparrow] (0.24, 0.08) to[bend left=14] node[above=4pt, font=\Large] {$\mF$} (3.78, 0.08);
+\end{tikzpicture}

@@ -1,0 +1,362 @@
+\chapter{案例研究：无翻转超弹性*}
+\label{ch:case-study-inversion-free-elasticity}
+
+在本部分的压轴案例研究中，我们将动手实现前几章建立的 Neo-Hookean 超弹性本构模型，以模拟严格无翻转的可变形弹性固体。本章完整的可执行项目代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{6\_inv\_free} 目录；
+  \item \href{https://github.com/MuGdxy/muda}{MUDA}（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/6\_inv\_free} 目录。
+\end{itemize}
+与此前在离散边弹簧上定义弹性的质点-弹簧模型不同，本章将 Neo-Hookean 连续介质模型空间离散到二维三角形单元上，利用单元形变梯度 $\mF$ 与世界空间节点位置 $\vx$ 之间的线性关系，通过链式法则计算节点弹性内力与刚度海森矩阵，并进一步设计一套基于多项式求根的线搜索初始步长滤波方法，从数学上严格保证仿真全程无任何单元翻转。
+
+\section{线性三角形单元}
+\label{sec:ch15-linear-tri-elem}
+
+在前两章中，我们已经掌握了如何计算应变能密度 $\Psi$ 及其关于形变梯度 $\mF$ 的一阶与二阶导数。然而，在基于优化的时间积分求解器中，我们真正需要的是总弹性势能关于全局世界空间节点坐标 $x$ 的梯度 $\pdv{\Psi}{x}$ 与海森矩阵 $\ppdv{\Psi}{x}$。这就要求首先明确每个单元内 $\mF(x)$ 的显式表达式，以便结合链式法则高效算出关于 $x$ 的导数。
+
+在二维固体仿真中，我们通常将连续固体域剖分为互不重叠的非退化三角形单元网格。假设形变映射 $\vx = \phi(\vX)$ 在每个三角形单元内部是分片线性的（仿射映射），则形变梯度 $\mF$ 在每个三角形内部必为逐单元常数矩阵。回顾\cref{exp:lec12:deformation_gradient} 的几何关系，对于参考构型中由三个顶点 $\vX_1 \vX_2 \vX_3$ 张成的三角形单元，其两条边向量满足：
+\[
+  \vx_2 - \vx_1 = \mF (\vX_2 - \vX_1) \quad \text{以及} \quad
+  \vx_3 - \vx_1 = \mF (\vX_3 - \vX_1),
+\]
+其中 $\vx_i$（$i = 1, 2, 3$）表示该三角形三个顶点在当前世界空间中的位置坐标。将上述两式按列拼成 $2 \times 2$ 矩阵方程并右乘参考边矩阵的逆，立即解得单元形变梯度 $\mF$ 的闭式表达式：
+\begin{equation}
+  \label{eq:lec15:compute_F}
+  \mF = [\vx_2 - \vx_1,\ \vx_3 - \vx_1][\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv.
+\end{equation}
+\cref{eq:lec15:compute_F} 直观地表明：由此导出的常数矩阵 $\mF$ 通过将三角形内部任意有向线段分解为两条参考边 $\vX_2 - \vX_1$ 与 $\vX_3 - \vX_1$ 的线性组合，将其精确映射为世界空间中的对应线段。在后续有限元方法（FEM）章节中，我们还将从形函数插值与弱形式出发给出这一公式更一般、更严谨的推导。
+
+一旦确立了线性关系 $\mF(x)$，我们便可直接写出每个三角形单元上按列展平的形变梯度向量 $[\mF_{11}, \mF_{21}, \mF_{12}, \mF_{22}]\T$（即 $\vecop(\mF)$）关于单元三个顶点局部坐标 $[\vx_1\T, \vx_2\T, \vx_3\T]\T \in \R^6$ 的 $4 \times 6$ 常雅可比矩阵：
+\[
+  \frac{\partial [\mF_{11}, \mF_{21}, \mF_{12}, \mF_{22}]\T}{\partial [\vx_1\T, \vx_2\T, \vx_3\T]\T} =
+  \begin{bmatrix}
+    -\mB_{11} - \mB_{21} & 0 & \mB_{11} & 0 & \mB_{21} & 0 \\
+    0 & -\mB_{11} - \mB_{21} & 0 & \mB_{11} & 0 & \mB_{21} \\
+    -\mB_{12} - \mB_{22} & 0 & \mB_{12} & 0 & \mB_{22} & 0 \\
+    0 & -\mB_{12} - \mB_{22} & 0 & \mB_{12} & 0 & \mB_{22}
+  \end{bmatrix},
+\]
+其中 $\mB = [\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv \in \R^{2 \times 2}$ 是由第二、第三参考顶点分别减去第一参考顶点所构成的参考边基矩阵的逆矩阵。由于 $\mB$ 仅依赖于未形变初始网格，我们可以在仿真初始化阶段将其与每个三角形单元的静止面积（体积权重）以及拉梅参数一并预先计算并缓存起来：
+
+\begin{lstlisting}[language=Python,caption={预计算三角形单元参考信息（\texttt{simulator.py}）},label={imp:lec15:elem_precomp}]
+# rest shape basis, volume, and lame parameters
+vol = [0.0] * len(e)
+IB = [np.array([[0.0, 0.0]] * 2)] * len(e)
+for i in range(0, len(e)):
+    TB = [x[e[i][1]] - x[e[i][0]], x[e[i][2]] - x[e[i][0]]]
+    vol[i] = np.linalg.det(np.transpose(TB)) / 2
+    IB[i] = np.linalg.inv(np.transpose(TB))
+mu_lame = [0.5 * E / (1 + nu)] * len(e)
+lam = [E * nu / ((1 + nu) * (1 - 2 * nu))] * len(e)
+\end{lstlisting}
+
+其中材料杨氏模量 $E$ 与泊松比 $\nu$ 的参数取值设定为：
+
+\begin{lstlisting}[language=Python,caption={杨氏模量与泊松比参数设置（\texttt{simulator.py}）}]
+E = 1e5         # Young's modulus
+nu = 0.4        # Poisson's ratio
+\end{lstlisting}
+
+注意，此处的单元列表 \texttt{e} 不再像质点-弹簧模型那样存储双节点弹簧边，而是存储所有三节点逆时针定向的三角形单元顶点索引；只需对正方形网格生成代码做如下修改（采用交替对角线的棋盘格对称剖分模式以消除网格各向异性偏置）即可生成：
+
+\begin{lstlisting}[language=Python,caption={组装每个三角形单元的顶点索引（\texttt{square\_mesh.py}）},label={imp:lec15:tri_vert_ind}]
+    # connect the nodes with triangle elements
+    e = []
+    for i in range(0, n_seg):
+        for j in range(0, n_seg):
+            # triangulate each cell following a symmetric pattern:
+            if (i % 2)^(j % 2):
+                e.append([i * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j, i * (n_seg + 1) + j + 1])
+                e.append([(i + 1) * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j + 1, i * (n_seg + 1) + j + 1])
+            else:
+                e.append([i * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j + 1])
+                e.append([i * (n_seg + 1) + j, (i + 1) * (n_seg + 1) + j + 1, i * (n_seg + 1) + j + 1])
+\end{lstlisting}
+
+对称排列的三角形网格在可视化渲染时只需依次绘制每个三角形的三条边线即可：
+
+\begin{lstlisting}[language=Python,caption={绘制三角形单元边线（\texttt{simulator.py}）},label={imp:lec15:draw_tri}]
+        pygame.draw.aaline(screen, (0, 0, 255), screen_projection(x[eI[0]]), screen_projection(x[eI[1]]))
+        pygame.draw.aaline(screen, (0, 0, 255), screen_projection(x[eI[1]]), screen_projection(x[eI[2]]))
+        pygame.draw.aaline(screen, (0, 0, 255), screen_projection(x[eI[2]]), screen_projection(x[eI[0]]))
+\end{lstlisting}
+
+\section{计算能量、梯度与海森矩阵}
+\label{sec:ch15-energy-grad-hess}
+
+首先，我们严格按照\cref{ch:strain-energy} 与\cref{ch:stress-and-derivatives} 建立的公式，实现二维 Neo-Hookean 能量密度 $\Psi(\mF)$、第一类 Piola-Kirchhoff 应力 $\mP = \pdv{\Psi}{\mF}$，以及经对角空间半正定（PSD/SPD）特征值投影后的四阶应力导数矩阵 $\pdv{\mP}{\mF}$（注意在二维 Neo-Hookean 模型下，旋转/剪切块 $\mB_{12}$ 第一项差商 $\frac{\hat{\Psi}_{,\sigma_1} - \hat{\Psi}_{,\sigma_2}}{2(\sigma_1 - \sigma_2)}$ 经代数约分后恰好化为无奇异闭式 $\frac{1}{2}\bigl(\mu + \frac{\mu - \lambda \ln(\sigma_1 \sigma_2)}{\sigma_1 \sigma_2}\bigr)$，即代码中的 \texttt{B\_left\_coef}）：
+
+\begin{lstlisting}[language=Python,caption={关于形变梯度 $\mF$ 的能量与导数实现（\texttt{NeoHookeanEnergy.py}）},label={imp:lec15:NeoHookeanEnergy_wrt_F}]
+import utils
+import numpy as np
+import math
+
+def polar_svd(F):
+    [U, s, VT] = np.linalg.svd(F)
+    if np.linalg.det(U) < 0:
+        U[:, 1] = -U[:, 1]
+        s[1] = -s[1]
+    if np.linalg.det(VT) < 0:
+        VT[1, :] = -VT[1, :]
+        s[1] = -s[1]
+    return [U, s, VT]
+
+def dPsi_div_dsigma(s, mu, lam):
+    ln_sigma_prod = math.log(s[0] * s[1])
+    inv0 = 1.0 / s[0]
+    dPsi_dsigma_0 = mu * (s[0] - inv0) + lam * inv0 * ln_sigma_prod
+    inv1 = 1.0 / s[1]
+    dPsi_dsigma_1 = mu * (s[1] - inv1) + lam * inv1 * ln_sigma_prod
+    return [dPsi_dsigma_0, dPsi_dsigma_1]
+
+def d2Psi_div_dsigma2(s, mu, lam):
+    ln_sigma_prod = math.log(s[0] * s[1])
+    inv2_0 = 1 / (s[0] * s[0])
+    d2Psi_dsigma2_00 = mu * (1 + inv2_0) - lam * inv2_0 * (ln_sigma_prod - 1)
+    inv2_1 = 1 / (s[1] * s[1])
+    d2Psi_dsigma2_11 = mu * (1 + inv2_1) - lam * inv2_1 * (ln_sigma_prod - 1)
+    d2Psi_dsigma2_01 = lam / (s[0] * s[1])
+    return [[d2Psi_dsigma2_00, d2Psi_dsigma2_01], [d2Psi_dsigma2_01, d2Psi_dsigma2_11]]
+
+def B_left_coef(s, mu, lam):
+    sigma_prod = s[0] * s[1]
+    return (mu + (mu - lam * math.log(sigma_prod)) / sigma_prod) / 2
+
+def Psi(F, mu, lam):
+    J = np.linalg.det(F)
+    lnJ = math.log(J)
+    return mu / 2 * (np.trace(np.transpose(F).dot(F)) - 2) - mu * lnJ + lam / 2 * lnJ * lnJ
+
+def dPsi_div_dF(F, mu, lam):
+    FinvT = np.transpose(np.linalg.inv(F))
+    return mu * (F - FinvT) + lam * math.log(np.linalg.det(F)) * FinvT
+
+def d2Psi_div_dF2(F, mu, lam):
+    [U, sigma, VT] = polar_svd(F)
+
+    Psi_sigma_sigma = utils.make_PSD(d2Psi_div_dsigma2(sigma, mu, lam))
+
+    B_left = B_left_coef(sigma, mu, lam)
+    Psi_sigma = dPsi_div_dsigma(sigma, mu, lam)
+    B_right = (Psi_sigma[0] + Psi_sigma[1]) / (2 * max(sigma[0] + sigma[1], 1e-6))
+    B = utils.make_PSD([[B_left + B_right, B_left - B_right], [B_left - B_right, B_left + B_right]])
+
+    M = np.array([[0, 0, 0, 0]] * 4)
+    M[0, 0] = Psi_sigma_sigma[0, 0]
+    M[0, 3] = Psi_sigma_sigma[0, 1]
+    M[1, 1] = B[0, 0]
+    M[1, 2] = B[0, 1]
+    M[2, 1] = B[1, 0]
+    M[2, 2] = B[1, 1]
+    M[3, 0] = Psi_sigma_sigma[1, 0]
+    M[3, 3] = Psi_sigma_sigma[1, 1]
+
+    dP_div_dF = np.array([[0, 0, 0, 0]] * 4)
+    for j in range(0, 2):
+        for i in range(0, 2):
+            ij = j * 2 + i
+            for s in range(0, 2):
+                for r in range(0, 2):
+                    rs = s * 2 + r
+                    dP_div_dF[ij, rs] = M[0, 0] * U[i, 0] * VT[0, j] * U[r, 0] * VT[0, s] \
+                        + M[0, 3] * U[i, 0] * VT[0, j] * U[r, 1] * VT[1, s] \
+                        + M[1, 1] * U[i, 1] * VT[0, j] * U[r, 1] * VT[0, s] \
+                        + M[1, 2] * U[i, 1] * VT[0, j] * U[r, 0] * VT[1, s] \
+                        + M[2, 1] * U[i, 0] * VT[1, j] * U[r, 1] * VT[0, s] \
+                        + M[2, 2] * U[i, 0] * VT[1, j] * U[r, 0] * VT[1, s] \
+                        + M[3, 0] * U[i, 1] * VT[1, j] * U[r, 0] * VT[0, s] \
+                        + M[3, 3] * U[i, 1] * VT[1, j] * U[r, 1] * VT[1, s]
+    return dP_div_dF
+\end{lstlisting}
+
+接下来，我们实现由节点位置计算单元形变梯度 $\mF(x)$，并展开与常雅可比算子 $\pdv{\mF}{x}$ 的稀疏收缩乘积（注意到 $\mF(x)$ 关于 $x$ 是线性的，故二阶项 $\ppdv{\mF}{x} = \vzero$），通过链式法则得到单个单元上的局部能量梯度与 $6 \times 6$ 局部海森矩阵：
+
+\begin{lstlisting}[language=Python,caption={关于节点坐标 $x$ 的单元能量导数实现（\texttt{NeoHookeanEnergy.py}）},label={imp:lec15:NeoHookeanEnergy_F_x}]
+def deformation_grad(x, elemVInd, IB):
+    F = [x[elemVInd[1]] - x[elemVInd[0]], x[elemVInd[2]] - x[elemVInd[0]]]
+    return np.transpose(F).dot(IB)
+
+def dPsi_div_dx(P, IB):  # applying chain-rule, dPsi_div_dx = dPsi_div_dF * dF_div_dx
+    dPsi_dx_2 = P[0, 0] * IB[0, 0] + P[0, 1] * IB[0, 1]
+    dPsi_dx_3 = P[1, 0] * IB[0, 0] + P[1, 1] * IB[0, 1]
+    dPsi_dx_4 = P[0, 0] * IB[1, 0] + P[0, 1] * IB[1, 1]
+    dPsi_dx_5 = P[1, 0] * IB[1, 0] + P[1, 1] * IB[1, 1]
+    return [np.array([-dPsi_dx_2 - dPsi_dx_4, -dPsi_dx_3 - dPsi_dx_5]), np.array([dPsi_dx_2, dPsi_dx_3]), np.array([dPsi_dx_4, dPsi_dx_5])]
+
+def d2Psi_div_dx2(dP_div_dF, IB):  # applying chain-rule, d2Psi_div_dx2 = dF_div_dx^T * d2Psi_div_dF2 * dF_div_dx (note that d2F_div_dx2 = 0)
+    intermediate = np.array([[0.0, 0.0, 0.0, 0.0]] * 6)
+    for colI in range(0, 4):
+        _000 = dP_div_dF[0, colI] * IB[0, 0]
+        _010 = dP_div_dF[0, colI] * IB[1, 0]
+        _101 = dP_div_dF[2, colI] * IB[0, 1]
+        _111 = dP_div_dF[2, colI] * IB[1, 1]
+        _200 = dP_div_dF[1, colI] * IB[0, 0]
+        _210 = dP_div_dF[1, colI] * IB[1, 0]
+        _301 = dP_div_dF[3, colI] * IB[0, 1]
+        _311 = dP_div_dF[3, colI] * IB[1, 1]
+        intermediate[2, colI] = _000 + _101
+        intermediate[3, colI] = _200 + _301
+        intermediate[4, colI] = _010 + _111
+        intermediate[5, colI] = _210 + _311
+        intermediate[0, colI] = -intermediate[2, colI] - intermediate[4, colI]
+        intermediate[1, colI] = -intermediate[3, colI] - intermediate[5, colI]
+    result = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]] * 6)
+    for colI in range(0, 6):
+        _000 = intermediate[colI, 0] * IB[0, 0]
+        _010 = intermediate[colI, 0] * IB[1, 0]
+        _101 = intermediate[colI, 2] * IB[0, 1]
+        _111 = intermediate[colI, 2] * IB[1, 1]
+        _200 = intermediate[colI, 1] * IB[0, 0]
+        _210 = intermediate[colI, 1] * IB[1, 0]
+        _301 = intermediate[colI, 3] * IB[0, 1]
+        _311 = intermediate[colI, 3] * IB[1, 1]
+        result[2, colI] = _000 + _101
+        result[3, colI] = _200 + _301
+        result[4, colI] = _010 + _111
+        result[5, colI] = _210 + _311
+        result[0, colI] = -_000 - _101 - _010 - _111
+        result[1, colI] = -_200 - _301 - _210 - _311
+    return result
+\end{lstlisting}
+
+最后，遍历所有三角形单元并乘上各自的参考体积（面积）权重 \texttt{vol[i]} 进行数值积分求和，即可组装出整个网格上的 Neo-Hookean 总弹性势能值、全局梯度向量与全局稀疏海森矩阵三元组：
+
+\begin{lstlisting}[language=Python,caption={网格整体能量值、梯度与海森矩阵组装（\texttt{NeoHookeanEnergy.py}）},label={imp:lec15:NeoHookeanEnergy_wrt_x}]
+def val(x, e, vol, IB, mu, lam):
+    sum = 0.0
+    for i in range(0, len(e)):
+        F = deformation_grad(x, e[i], IB[i])
+        sum += vol[i] * Psi(F, mu[i], lam[i])
+    return sum
+
+def grad(x, e, vol, IB, mu, lam):
+    g = np.array([[0.0, 0.0]] * len(x))
+    for i in range(0, len(e)):
+        F = deformation_grad(x, e[i], IB[i])
+        P = vol[i] * dPsi_div_dF(F, mu[i], lam[i])
+        g_local = dPsi_div_dx(P, IB[i])
+        for j in range(0, 3):
+            g[e[i][j]] += g_local[j]
+    return g
+
+def hess(x, e, vol, IB, mu, lam):
+    IJV = [[0] * (len(e) * 36), [0] * (len(e) * 36), np.array([0.0] * (len(e) * 36))]
+    for i in range(0, len(e)):
+        F = deformation_grad(x, e[i], IB[i])
+        dP_div_dF = vol[i] * d2Psi_div_dF2(F, mu[i], lam[i])
+        local_hess = d2Psi_div_dx2(dP_div_dF, IB[i])
+        for xI in range(0, 3):
+            for xJ in range(0, 3):
+                for dI in range(0, 2):
+                    for dJ in range(0, 2):
+                        ind = i * 36 + (xI * 3 + xJ) * 4 + dI * 2 + dJ
+                        IJV[0][ind] = e[i][xI] * 2 + dI
+                        IJV[1][ind] = e[i][xJ] * 2 + dJ
+                        IJV[2][ind] = local_hess[xI * 2 + dI, xJ * 2 + dJ]
+    return IJV
+\end{lstlisting}
+
+\section{保证无翻转的滤波线搜索}
+\label{sec:ch15-filter-line-search}
+
+为了像保证无几何穿透（见\cref{ch:filter-line-search}）那样在整个仿真演化过程中严格保证所有单元不发生翻转（避免大搜索步直接跨过 $J = 0$ 奇异面落入 $\det(\mF) < 0$ 的非定义域），我们可以采用完全一致的滤波线搜索机制：利用使任意三角形单元面积首次降为 $0$ 的临界步长 $\alpha^I$ 来截断回溯线搜索的初始步长上界。具体而言，只需对每个三角形单元求解关于步长 $\alpha^I$ 的一维方程：
+\begin{equation}
+  \label{eq:lec15:V_eq_0}
+  V(\vx_i + \alpha^I \vp_i) = 0,
+\end{equation}
+再对所有三角形求得的最小正实根取最小值即可。其中 $\vp_i$ 表示节点 $i$ 的牛顿搜索方向；在二维空间中，\cref{eq:lec15:V_eq_0} 等价于边向量构成的 $2 \times 2$ 行列式为零：
+\begin{equation}
+  \label{eq:lec15:det_tri_equals_0}
+  \det\bigl([\vx_{21}^\alpha,\ \vx_{31}^\alpha]\bigr) \equiv \vx_{21,1}^\alpha \vx_{31,2}^\alpha - \vx_{21,2}^\alpha \vx_{31,1}^\alpha = 0,
+\end{equation}
+这里记 $\vx_{ij}^\alpha = \vx_{ij} + \alpha^I \vp_{ij}$，其中 $\vx_{ij} = \vx_i - \vx_j$，$\vp_{ij} = \vp_i - \vp_j$。将\cref{eq:lec15:det_tri_equals_0} 按分量完全展开可得：
+\[
+  (\vx_{21,1} + \alpha^I \vp_{21,1})(\vx_{31,2} + \alpha^I \vp_{31,2}) - (\vx_{21,2} + \alpha^I \vp_{21,2})(\vx_{31,1} + \alpha^I \vp_{31,1}) = 0,
+\]
+按 $\alpha^I$ 的幂次合并同类项，整理为关于 $\alpha^I$ 的一元二次方程：
+\[
+  \det\bigl([\vp_{21},\ \vp_{31}]\bigr)(\alpha^I)^2
+  + \Bigl(\det\bigl([\vx_{21},\ \vp_{31}]\bigr) + \det\bigl([\vp_{21},\ \vx_{31}]\bigr)\Bigr)\alpha^I
+  + \det\bigl([\vx_{21},\ \vx_{31}]\bigr) = 0.
+\]
+这里有一个非常关键的数值鲁棒性细节：当单元节点位移很小，或者三个节点的相对搜索方向几乎不改变三角形面积（例如近似平移或剪切）时，二次项系数 $\det\bigl([\vp_{21}, \vp_{31}]\bigr)$ 会非常微小，导致方程退化为一元一次甚至常数方程。由于浮点舍入误差的存在，我们既不能直接用精确等于 $0$ 来判别退化，也很难直接对 $\det\bigl([\vp_{21}, \vp_{31}]\bigr)$ 设定一个固定的绝对容差阈值 $\epsilon$——因为 $\det\bigl([\vp_{21}, \vp_{31}]\bigr)$ 带有面积量纲，其数值尺度高度依赖于场景的空间尺寸、网格粗细与当前节点运动速度。
+
+为了彻底消除尺度依赖性，注意到当前未翻转构型必然满足 $\det\bigl([\vx_{21}, \vx_{31}]\bigr) > 0$，我们用当前有向面积因子 $\det\bigl([\vx_{21}, \vx_{31}]\bigr)$ 对方程两端做归一化缩放，得到完全等价的无量纲二次方程：
+\begin{equation}
+  \label{eq:lec15:scaled_quad_eq_of_alphaI}
+  \frac{\det\bigl([\vp_{21},\ \vp_{31}]\bigr)}{\det\bigl([\vx_{21},\ \vx_{31}]\bigr)}(\alpha^I)^2
+  + \frac{\det\bigl([\vx_{21},\ \vp_{31}]\bigr) + \det\bigl([\vp_{21},\ \vx_{31}]\bigr)}{\det\bigl([\vx_{21},\ \vx_{31}]\bigr)}\alpha^I + 1 = 0,
+\end{equation}
+经过无量纲化之后，方程所有系数均不再受物理单位与网格尺寸影响，便可安全地采用统一的无量纲容差阈值来判别高次项退化！
+
+此外，在实际计算中还必须预留一定的安全松弛余量（slackness），避免采纳临界步长后单元面积恰好变为 $0$（否则下一步计算 $\ln(J)$ 仍会遇到 $\ln(0)$ 奇异）。为此，与接触 CCD 取 $0.9$ 安全系数的思想一致，我们转而求解使任意三角形单元面积首次缩减 $90\%$（即新面积降至当前面积的 $0.1$ 倍）的安全临界步长 $\alpha^I$——这只需将\cref{eq:lec15:scaled_quad_eq_of_alphaI} 中的常数项系数从 $1$ 改为 $1 - 0.1 = 0.9$ 即可一步到位地实现：
+
+\begin{lstlisting}[language=Python,caption={无翻转线搜索初始步长滤波（\texttt{NeoHookeanEnergy.py}）},label={imp:lec15:filter_line_search}]
+def init_step_size(x, e, p):
+    alpha = 1
+    for i in range(0, len(e)):
+        x21 = x[e[i][1]] - x[e[i][0]]
+        x31 = x[e[i][2]] - x[e[i][0]]
+        p21 = p[e[i][1]] - p[e[i][0]]
+        p31 = p[e[i][2]] - p[e[i][0]]
+        detT = np.linalg.det(np.transpose([x21, x31]))
+        a = np.linalg.det(np.transpose([p21, p31])) / detT
+        b = (np.linalg.det(np.transpose([x21, p31])) + np.linalg.det(np.transpose([p21, x31]))) / detT
+        c = 0.9  # solve for alpha that first brings the new volume to 0.1x the old volume for slackness
+        critical_alpha = utils.smallest_positive_real_root_quad(a, b, c)
+        if critical_alpha > 0:
+            alpha = min(alpha, critical_alpha)
+    return alpha
+\end{lstlisting}
+
+此处，若某个三角形对应的二次方程不存在正实根，说明沿当前搜索方向前进任意大的正步长都不会使该三角形的面积缩减至原面积的 $10\%$ 以下，更不会触发翻转。
+
+求解该归一化一元二次方程最小正实根的通用辅助函数实现如下：
+
+\begin{lstlisting}[language=Python,caption={求解二次方程最小正实根（\texttt{utils.py}）},label={imp:lec15:find_positive_real_root}]
+def smallest_positive_real_root_quad(a, b, c, tol = 1e-6):
+    # return negative value if no positive real root is found
+    t = 0
+    if abs(a) <= tol:
+        if abs(b) <= tol: # f(x) = c > 0 for all x
+            t = -1
+        else:
+            t = -c / b
+    else:
+        desc = b * b - 4 * a * c
+        if desc > 0:
+            t = (-b - math.sqrt(desc)) / (2 * a) # if a > 0, this is either the smaller positive root, or both roots are negative; 
+            # if a < 0, there are 1 negative and 1 positive real roots, and we just need the positive one.
+            if t < 0:
+                t = (-b + math.sqrt(desc)) / (2 * a)
+        else: # desv<0 ==> imag, f(x) > 0 for all x > 0
+            t = -1
+    return t
+\end{lstlisting}
+
+得益于系数的无量纲化，这里直接采用无量纲阈值 \texttt{tol = 1e-6} 即可稳健检测一次或零次退化情形；若不存在正实根（包括一次退化算出的 \texttt{t = -c / b < 0} 或判别式非正），返回负值（如 \texttt{-1}），外层调用函数通过 \texttt{if critical\_alpha > 0} 自动忽略无翻转风险的单元。
+
+最后，在时间积分器的回溯线搜索入口处，将防接触穿透的 CCD 步长上界与防单元翻转的步长上界取最小值联合滤波：
+
+\begin{lstlisting}[language=Python,caption={联合应用防穿透与防翻转步长滤波（\texttt{time\_integrator.py}）},label={imp:lec15:apply_filter}]
+        alpha = min(BarrierEnergy.init_step_size(x, n, o, p), NeoHookeanEnergy.init_step_size(x, e, p))  # avoid interpenetration, tunneling, and inversion
+\end{lstlisting}
+
+并将所有新增单元预计算数据结构与 Neo-Hookean 能量/梯度/海森接口同步更新到时间积分器中，我们便终于能够对\cref{ch:moving-boundary-conditions} 中的顶板挤压弹性正方形算例实施严格保证无翻转的数值仿真了！仿真结果如\cref{fig:lec15:compress_square_inv_free} 所示：即使顶板下压至原高度的 $40\%$，正方形两侧在泊松效应下自然向外鼓出，内部所有三角形单元均保持良态正面积，彻底消除了质点-弹簧模型中的折叠翻转伪影。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch15/inv_free_compress_square.tikz}}
+  \caption[顶板剧烈挤压下的无翻转超弹性正方形仿真结果]{\textbf{顶板剧烈挤压下的无翻转超弹性正方形仿真结果。}弹性正方形自由落到地面后被持续下压的顶板剧烈压缩，在仿真全程严格保持无任何单元翻转与边界穿透。由于地面设有摩擦系数 $\mu_{\mathrm{f}} = 0.11$ 而顶板无摩擦，正方形底边的横向滑移明显小于顶边，呈现出逼真的梯形鼓出形貌。}
+  \label{fig:lec15:compress_square_inv_free}
+\end{figure}
+
+\section{小结}
+\label{sec:ch15-summary}
+
+本章通过在线性三角形单元网格上空间离散 Neo-Hookean 超弹性本构模型，成功实现了一套完整的二维无翻转超弹性固体动力学仿真器。
+
+通过假定每个三角形单元内部具有分片线性的位移场（与线性形变映射），我们直接由三角形顶点在物质参考空间与世界空间中的坐标导出了逐单元常数形变梯度 $\mF$。在此基础上，结合链式法则将对角空间计算并经半正定投影的应力与切线模量映射回节点自由度，高效组装出优化时间积分所需的 Neo-Hookean 总应变能及其关于 $x$ 的梯度与海森矩阵。
+
+为了在确保无接触穿透的同时严格杜绝单元翻转，我们沿用了与 IPC 滤波线搜索一脉相承的轨迹保护思想：在每次牛顿迭代的线搜索开始前，对每个三角形单元求解一个经无量纲缩放的一元二次方程，求出使单元面积缩减 $90\%$ 的临界安全步长，并取全体单元临界步长与接触 CCD 步长的最小值来初始化回溯线搜索，从而在极端挤压大形变下同时实现无穿透、无隧穿与无翻转的稳健保证。
+
+在接下来的第四部分中，我们将从第一性物理守恒定律出发，系统推导连续介质超弹性固体的偏微分控制方程（强形式与弱形式），为更一般的高阶与三维有限元空间离散奠定坚实的数学理论基础。

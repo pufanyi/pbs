@@ -1,0 +1,306 @@
+\chapter{应力及其导数}
+\label{ch:stress-and-derivatives}
+
+在引入各类标准应变能模型之后，为了模拟真实的固体弹性动力学行为，我们接下来需要将弹性势能关于世界空间节点坐标 $x$ 求一阶与二阶导数（即弹性内力与刚度海森矩阵）。为此，首先需要建立离散世界坐标 $x$ 与局部形变梯度 $\mF$ 之间的显式函数关系，而这一关系取决于具体的空间离散格式。
+
+在深入探讨空间离散方法之前，我们应当先在连续介质本构层面掌握如何计算应变能密度函数 $\Psi$ 关于形变梯度 $\mF$ 的一阶与二阶导数。这些导数在物理上直接对应于\textbf{应力}及其切线模量——这是理解材料在形变下内力响应的核心力学概念。
+
+\section{应力}
+\label{sec:ch14-stress}
+
+与形变梯度 $\mF$ 类似，\term{应力}{stress}也是定义在整个固体域上的张量场，用于定量刻画材料内部各点所承受的压应力、拉应力与剪应力。将应力张量与应变度量（即 $\mF$）联系起来的数学方程称为材料的\term{本构关系}{constitutive relationship}，它决定了特定材料如何对各种几何形变做出内力响应。
+
+最耳熟能详的本构关系示例是一维胡克定律（Hooke's law），它刻画了许多常见材料在线弹性范围内的受力规律。而对于广义非线性\term{超弹性材料}{hyperelastic materials}，其本构关系则完全由标量应变能密度函数 $\Psi(\mF)$ 唯一决定。
+
+\begin{definition}[超弹性材料]
+  \label{def:lec13:hyperelastic}
+  若弹性固体的\term{第一类 Piola-Kirchhoff 应力}{first Piola-Kirchhoff stress, PK1}张量 $\mP$ 可由某个标量应变能密度函数 $\Psi(\mF)$ 关于形变梯度求偏导直接导出：
+  \begin{equation}
+    \label{eqn:stress}
+    \mP = \pdv{\Psi}{\mF},
+  \end{equation}
+  则称该材料为\textbf{超弹性材料}。用指标记号表示，即：
+  \[
+    P_{ij} = \pdv{\Psi}{F_{ij}}.
+  \]
+  在离散数值计算中，$\mP$ 是一个与形变梯度 $\mF$ 维数完全相同的 $d \times d$ 小矩阵。
+\end{definition}
+
+在固体力学与工程分析中，人们还会根据参考构型或当前构型的不同采用其他应力度量，其中工程上最常用的是定义在当前形变域上的真实应力——\term{柯西应力}{Cauchy stress}。柯西应力张量 $\tensor{\sigma}(\cdot, t) : \Omega^t \to \R^{d \times d}$ 与第一类 Piola-Kirchhoff 应力张量 $\mP$ 之间满足如下皮奥拉变换（Piola transformation）关系：
+\[
+  \tensor{\sigma} = \frac{1}{J}\mP \mF\T = \frac{1}{\det(\mF)}\pdv{\Psi}{\mF}\mF\T.
+\]
+
+对于无需借助奇异值分解（SVD）即可直接用 $\mF$ 显式表达的能量模型（例如 Neo-Hookean 模型），由应变能密度函数 $\Psi(\mF)$ 求导计算 $\mP$ 相对直观简便。然而，对于一般各向同性弹性模型（如依赖主伸长或最近旋转矩阵的 ARAP 模型等），求值过程本身就需要执行 SVD；而在隐式时间积分中，还必须进一步求取四阶应力导数张量 $\pdv{\mP}{\mF}$（即 $\frac{\partial^2 \Psi}{\partial \mF^2}$）并做对称正定（SPD）投影，直接对 SVD 因子求二阶导在代数推导和计算开销上都相当繁琐。
+
+为此，本章介绍一种由 Stomakhin 等人~\cite{stomakhin2012energetically}系统总结的高效解析计算框架：充分利用极奇异值分解在对角空间中的稀疏块结构，为任意一般各向同性超弹性材料统一计算第一类 Piola-Kirchhoff 应力张量 $\mP$ 及其导数 $\pdv{\mP}{\mF}$（无论是组装显式四阶张量/矩阵形式，还是直接计算微分作用 $\delta \mP$）。该推导方法可借助符号计算软件包轻松实现，下文将以 \emph{Mathematica} 为例展示具体符号推导代码（在 \emph{Maple} 或其他符号代数系统中按相同思路亦可直接复现）。关于计算机图形学中常用导数计算与有限差分检验的更多实用技巧，读者可进一步参考 Schroeder 的课程讲义~\cite{schroeder2022practical}。
+
+值得一提的是，这一基于对角空间旋转协变性的求导策略不仅适用于 $\pdv{\mP}{\mF}$，同样可直接推广到其他可在对角空间表征的应力导数计算中。例如，在物质点法（MPM）等欧拉-拉格朗日混合框架中，人们往往更倾向于使用\term{基尔霍夫应力}{Kirchhoff stress} $\tensor{\tau} = J \tensor{\sigma} = \mP \mF\T$ 而非第一类 Piola-Kirchhoff 应力 $\mP$。对各向同性材料，基尔霍夫应力具有对称特征分解形式：
+\[
+  \tensor{\tau} = \mU \hat{\tensor{\tau}} \mU\T,
+\]
+其中 $\hat{\tensor{\tau}} = \hat{\mP}\mSigma$ 为对角应力矩阵，其对角元均为主伸长 $\mSigma$ 的函数；计算 $\pdv{\tensor{\tau}}{\mF}$ 的推导流程与下文计算 $\pdv{\mP}{\mF}$ 完全平行。
+
+\section{计算 \texorpdfstring{$\mP$}{P}}
+\label{sec:ch14-compute-stress}
+
+我们首先讨论一阶导数 $\mP$ 的计算。对于任意各向同性超弹性材料，第一类 Piola-Kirchhoff 应力张量可按如下对角空间公式计算：
+\begin{equation}
+  \label{eqn:PdiagonalSpace}
+  \begin{aligned}
+    \mP &= \mU \hat{\mP} \mV\T, \\
+    \text{其中}\quad \mF &= \mU \mSigma \mV\T, \quad
+    \Psi(\mF) = \hat{\Psi}(\mSigma), \quad \text{且} \quad
+    \hat{P}_{ij} = \pdv{\hat{\Psi}}{\sigma_i}\delta_{ij}.
+  \end{aligned}
+\end{equation}
+该公式的核心优势在于：$\mP$ 与形变梯度 $\mF$ 共享完全相同的左右奇异向量空间 $(\mU, \mV)$，从而将复杂的矩阵求导彻底简化为标量能量 $\hat{\Psi}$ 关于主伸长 $\sigma_i$ 的单变量偏导数！
+
+\begin{example}[Neo-Hookean 模型的对角空间应力计算]
+  \label{exp:lec13:neo_hook_model}
+  以 Neo-Hookean 模型（\cref{eq:lec13:strain_density_NH}）为例，其在主伸长空间中的能量密度为：
+  \[
+    \hat{\Psi}_{\mathrm{NH}}(\mSigma) = \frac{\mu}{2}\left(\sum_{i=1}^d \sigma_i^2 - d\right) - \mu \ln(J) + \frac{\lambda}{2}\ln^2(J).
+  \]
+  据此，我们可以先对形变梯度执行极奇异值分解 $\mF = \mU \mSigma \mV\T$，再由 $\ln(J) = \sum_{k=1}^d \ln(\sigma_k)$ 直接对 $\sigma_i$ 求偏导得：
+  \[
+    \hat{P}_{ii} = \mu \left(\sigma_i - \frac{1}{\sigma_i}\right) + \lambda \ln(J)\frac{1}{\sigma_i},
+  \]
+  最后通过 $\pdv{\Psi}{\mF} = \mP = \mU \hat{\mP} \mV\T$ 即可重构出应力矩阵，甚至无需在矩阵空间直接符号推导 $\Psi$ 关于矩阵逆与行列式的导数。
+\end{example}
+
+下面我们严格证明各向同性材料的 $\mP$ 与旋转矩阵具有可交换性（即\cref{eqn:PdiagonalSpace} 的由来）。首先证明对任意（甚至可能是各向异性的）客观超弹性材料模型以及任意旋转矩阵 $\mR$，恒有 $\mP(\mR \mF) = \mR \mP(\mF)$。其物理出发点在于：形变之后施加的刚体旋转不改变材料储存的应变能，故恒等式 $\Psi(\mF) = \Psi(\mR \mF)$ 成立。固定旋转矩阵 $\mR$，令形变梯度产生任意一阶变分 $\delta \mF$，对恒等式两端同时取微分（利用矩阵双点积 $\mA : \mB = \sum_{i,j} A_{ij} B_{ij} = \tr(\mA\T \mB)$）可得：
+\[
+  \begin{aligned}
+    \delta \Psi &= \pdv{\Psi}{\mF}(\mF) : \delta \mF = \pdv{\Psi}{\mF}(\mR \mF) : \delta(\mR \mF), \\
+    \mP(\mF) : \delta \mF &= \mP(\mR \mF) : (\mR \delta \mF), \\
+    \mP(\mF) : \delta \mF &= \bigl(\mR\T \mP(\mR \mF)\bigr) : \delta \mF, \\
+    \mP(\mF) &= \mR\T \mP(\mR \mF), \\
+    \mR \mP(\mF) &= \mP(\mR \mF).
+  \end{aligned}
+\]
+
+进一步地，对于满足物质方向各向同性条件 $\Psi(\mF \mR) = \Psi(\mF)$ 的材料，完全同理可证右旋转协变关系 $\mP(\mF \mR) = \mP(\mF)\mR$。将极奇异值分解 $\mF = \mU \mSigma \mV\T$ 代入并联合运用左、右旋转协变性质，立即得到：
+\[
+  \mP(\mF) = \mP(\mU \mSigma \mV\T) = \mU \mP(\mSigma) \mV\T = \mU \hat{\mP} \mV\T.
+\]
+这就证明了应力张量 $\mP$ 可同步旋转退化至对角奇异值空间求值。
+
+\subsection{\texorpdfstring{$\mP(\mSigma) = \hat{\mP} = \partial \hat{\Psi} / \partial \mSigma$}{P(Sigma) = Phat = dPsi/dSigma} 的补充证明}
+
+在上述推导的最后一步中，我们用到了一个关键事实：当形变梯度本身取为对角矩阵 $\mF = \mSigma$ 时，全空间偏导数矩阵恰好等于主伸长函数关于对角元的偏导数矩阵，即：
+\[
+  \mP(\mF = \mSigma) = \pdv{\hat{\Psi}}{\mSigma}.
+\]
+下面分四步给出这一结论的严谨证明（以三维 $d = 3$ 为例）：
+
+（1）首先证明 $\mP(\mSigma)$ 必为对角矩阵。对于各向同性超弹性材料，$\Psi(\mF)$ 可表示为各向同性应变不变量 $I_k$（如 $I_1 = \tr(\mF\T \mF)$、$I_2 = \tr\bigl((\mF\T \mF)^2\bigr)$、$I_3 = \det(\mF\T \mF)$ 或 $J = \det(\mF)$）的函数，由链式法则有：
+\[
+  \mP(\mF) = \sum_k \pdv{\Psi}{I_k}(\mF) \pdv{I_k}{\mF}(\mF).
+\]
+参照 Sifakis 与 Barbi\v{c} 的有限元讲义~\cite{sifakis2012finite}（第 23 页）容易验证：当自变量 $\mF$ 为对角矩阵时，每一个各向同性不变量的梯度 $\pdv{I_k}{\mF}(\mF)$ 均为对角矩阵（分别正比于 $\mF$、$\mF \mF\T \mF$ 与 $\mF\invT$）。因此，当 $\mF = \mSigma$ 为对角矩阵时，线性组合 $\mP(\mSigma)$ 必然也是对角矩阵。
+
+（2）其次，对于奇异值矩阵关于形变梯度分量的导数，有如下经典矩阵微分恒等式：
+\[
+  \diag\left(\pdv{\mSigma}{F_{ij}}\right) = \diag\left(\mU\T \pdv{\mF}{F_{ij}} \mV\right).
+\]
+该式的详细证明参见 Xu 等人~\cite{xu2015nonlinear}的式~(7)（对 $\mF = \mU \mSigma \mV\T$ 两端微分并利用正交矩阵满足 $\mU\T \delta \mU$ 与 $\delta \mV\T \mV$ 均为反对称矩阵、主对角元恒为零即可立即导出）。
+
+（3）基于第（2）步的结论，在 $\mF = \mSigma$ 处可取 $\mU = \mV = \mI$，于是对任意下标 $(i, j)$ 均有：
+\[
+  \diag\left(\pdv{\mSigma}{F_{ij}}(\mSigma)\right) = \diag\left(\mI\T \pdv{\mF}{F_{ij}}(\mSigma) \mI\right).
+\]
+据此可以立即写出对角下标 $ij = 11, 22, 33$ 时的主对角元素。例如当 $ij = 11$ 时，有：
+\[
+  \pdv{\mSigma}{F_{11}}(\mSigma) =
+  \begin{pmatrix}
+    1 & * & * \\
+    * & 0 & * \\
+    * & * & 0
+  \end{pmatrix},
+\]
+其中 $*$ 表示无需关心的非对角项（实际上由于 $\mSigma$ 始终定义为对角矩阵，其非对角元恒为零）。
+
+（4）最后计算 $\mP(\mSigma)$ 的各元素。既然由第（1）步已知 $\mP(\mSigma)$ 是对角矩阵，我们只需确定其主对角元即可。以 $(1, 1)$ 元为例，应用链式法则展开：
+\[
+  \begin{aligned}
+    P_{ab}(\mSigma) &= \pdv{\Psi}{F_{ab}}(\mSigma) = \pdv{\hat{\Psi}}{\mSigma}(\mSigma) : \pdv{\mSigma}{F_{ab}}(\mSigma), \\
+    P_{11}(\mSigma) &= \pdv{\hat{\Psi}}{\mSigma}(\mSigma) : \pdv{\mSigma}{F_{11}}(\mSigma), \\
+    P_{11}(\mSigma) &=
+    \begin{pmatrix}
+      \pdv{\hat{\Psi}}{\sigma_1} & & \\
+      & \pdv{\hat{\Psi}}{\sigma_2} & \\
+      & & \pdv{\hat{\Psi}}{\sigma_3}
+    \end{pmatrix}
+    :
+    \begin{pmatrix}
+      1 & * & * \\
+      * & 0 & * \\
+      * & * & 0
+    \end{pmatrix}
+    = \pdv{\hat{\Psi}}{\sigma_1}.
+  \end{aligned}
+\]
+对 $P_{22}(\mSigma)$ 与 $P_{33}(\mSigma)$ 同理可得 $P_{ii}(\mSigma) = \pdv{\hat{\Psi}}{\sigma_i}$\footnote{原书在此处矩阵双点积展开式中将第二、三主对角元笔误重复写作了 $\partial \hat{\Psi} / \partial \sigma_1$，此处已修正为 $\partial \hat{\Psi} / \partial \sigma_2$ 与 $\partial \hat{\Psi} / \partial \sigma_3$。}。证毕。
+
+\section{计算 \texorpdfstring{$\partial \mP / \partial \mF$}{dP/dF} 或 \texorpdfstring{$\delta \mP$}{delta P}}
+\label{sec:ch14-compute-stress-deriv}
+
+为了高效计算一阶应力 $\mP$ 关于形变梯度 $\mF$ 的导数 $\pdv{\mP}{\mF}$，我们再次利用前文建立的旋转协变性质。任取两个固定的旋转矩阵 $\mR$ 与 $\mat{Q}$，由 $\mP$ 的左、右旋转协变性可得：
+\[
+  \mP(\mF) = \mP(\mR \mR\T \mF \mat{Q} \mat{Q}\T) = \mR \mP(\mR\T \mF \mat{Q}) \mat{Q}\T.
+\]
+记旋转变换后的矩阵变量为 $\mK = \mR\T \mF \mat{Q}$，则上式简写为：
+\[
+  \mP(\mF) = \mR \mP(\mK) \mat{Q}\T.
+\]
+将 $\mR$ 与 $\mat{Q}$ 视为固定常矩阵，对上式两端关于 $\mF$ 取一阶微分 $\delta \mP$（注意 $\delta \mK = \mR\T \delta \mF \mat{Q}$），得：
+\[
+  \delta \mP = \mR \left[ \pdv{\mP}{\mF}(\mK) : \delta(\mK) \right] \mat{Q}\T
+  = \mR \left[ \pdv{\mP}{\mF}(\mK) : (\mR\T \delta \mF \mat{Q}) \right] \mat{Q}\T.
+\]
+现在取定固定常矩阵恰好为当前求值点 $\mF$ 的极奇异值因子 $\mR = \mU$ 与 $\mat{Q} = \mV$，此时求导基准点变为对角矩阵 $\mK = \mU\T \mF \mV = \mSigma$，于是应力微分简洁地化为：
+\[
+  \delta \mP = \mU \left[ \pdv{\mP}{\mF}(\mSigma) : (\mU\T \delta \mF \mV) \right] \mV\T.
+\]
+
+用指标记号（遵循爱因斯坦求和约定，对重复下标求和）写出四阶导数张量 $\partial \mP / \partial \mF$ 的分量收缩关系：
+\[
+  (\delta \mP)_{ij} = U_{ik} \left(\pdv{\mP}{\mF}(\mSigma)\right)_{klmn} U_{rm} \delta F_{rs} V_{sn} V_{jl}, \quad \text{同时有} \quad
+  (\delta \mP)_{ij} = \left(\pdv{\mP}{\mF}(\mF)\right)_{ijrs} \delta F_{rs}.
+\]
+由于上述两式对任意摄动矩阵 $\delta \mF$ 均恒成立，对比 $\delta F_{rs}$ 的系数即可得到一般构型下的四阶切线模量张量与对角空间切线模量张量之间的精确旋转变换关系：
+\[
+  \left(\pdv{\mP}{\mF}(\mF)\right)_{ijrs} = \left(\pdv{\mP}{\mF}(\mSigma)\right)_{klmn} U_{ik} U_{rm} V_{sn} V_{jl}.
+\]
+
+由此可见，余下的全部核心任务仅在于求出对角点处的四阶张量 $\pdv{\mP}{\mF}(\mSigma)$！下面我们先以三维情形（$d = 3$）为例展示其完整的符号推导过程。
+
+首先引入三维旋转群的\term{罗德里格旋转公式}{Rodrigues' rotation formula}，它将任意三维旋转矩阵表示为绕单位旋转轴 $\vect{k}$ 旋转角度 $\theta$ 的解析函数：
+\begin{equation}
+  \label{eqn:rodrigues}
+  \mR = \mI + \sin(\theta)\mK + \bigl(1 - \cos(\theta)\bigr)\mK^2,
+\end{equation}
+其中 $\mK = [\vect{k}]_\times$ 为与单位向量 $\vect{k}$ 对应的反对称叉乘矩阵（对任意向量 $\va$ 满足 $\mK \va = \vect{k} \times \va$）。该公式清晰地表明：任意三维旋转矩阵仅由三个独立自由度唯一刻画，记作 $r_1, r_2, r_3$。这三个分量构成旋转向量（轴角向量）$\vect{r} = (r_1, r_2, r_3)\T$，由此可还原出单位转轴 $\vect{k}$ 与转角 $\theta$：
+\[
+  \vect{k} = \frac{\vect{r}}{\abs{\vect{r}}}, \qquad \theta = \abs{\vect{r}}.
+\]
+借助这一最小自由度局部参数化，极奇异值分解中的两个三维旋转矩阵 $\mU$ 与 $\mV$ 便可各自用 $3$ 个独立标量参数无约束地表出。
+
+据此，我们可以编写如下 \emph{Mathematica} 代码，用 $9$ 个独立参数 $\{s_1, s_2, s_3, \allowbreak u_1, u_2, u_3, \allowbreak v_1, v_2, v_3\}$ 完整参数化三维形变梯度 $\mF$——其中 $\mU$ 和 $\mV$ 分别由轴角参数 $u_i$ 和 $v_i$ 经罗德里格旋转公式生成，$s_i$ 则为 $\mSigma$ 的三个主伸长（带符号奇异值）：
+
+\begin{lstlisting}[language=Mathematica,caption={利用罗德里格旋转公式参数化三维形变梯度 $\mF$（Mathematica）}]
+id=IdentityMatrix[3];
+var={s1,s2,s3,u1,u2,u3,v1,v2,v3};
+Sigma=DiagonalMatrix[{s1,s2,s3}];
+cp[k1_,k2_,k3_]={{0,-k3,k2},{k3,0,-k1},{-k2,k1,0}};
+vV={v1,v2,v3};
+vU={u1,u2,u3};
+nv=Sqrt[Dot[vV,vV]];
+nu=Sqrt[Dot[vU,vU]];
+UU=cp[u1,u2,u3]/nu;
+VV=cp[v1,v2,v3]/nv;
+U=id+Sin[nu]*UU+(1-Cos[nu])*UU.UU;
+V=id+Sin[nv]*VV+(1-Cos[nv])*VV.VV;
+F=U.Sigma.Transpose[V];
+\end{lstlisting}
+
+代码中函数 \texttt{cp} 用于构造反对称叉乘矩阵（对应于计算\cref{eqn:rodrigues} 中的 $\mK$）。
+
+接下来，我们将 $3 \times 3 \times 3 \times 3$ 的四阶导数张量 $\pdv{\mP}{\mF}(\mSigma)$（以及其他同阶张量）展平表示为 $9 \times 9$ 矩阵，即把每个 $3 \times 3$ 矩阵展平为一个 $9$ 维向量。在 \emph{Mathematica} 的 \texttt{Flatten}（按行优先展平）约定下，原四阶张量分量 $\frac{\partial P_{ij}}{\partial F_{kl}}$ 对应于 $9 \times 9$ 矩阵元素 $\frac{\partial P_{3(i-1)+j}}{\partial F_{3(k-1)+l}}$\footnote{注意：\emph{Mathematica} 中的 \texttt{Flatten} 默认按\textbf{行优先}顺序展平矩阵（线性下标为 $d(i-1)+j$），而在许多 C++/Python 数值仿真代码中则习惯使用按\textbf{列优先}的矩阵向量化算子 $\vecop(\mF)$（线性下标为 $d(j-1)+i$，例如\cref{ch:case-study-inversion-free-elasticity} 中采用 $[\mF_{11}, \mF_{21}, \mF_{12}, \mF_{22}]\T$）。由于下文导出的 $2 \times 2$ 耦合块 $\mB_{ij}$ 的两个对角元相等、两个非对角元也相等，行优先与列优先两种展平约定在置换为块对角形式后具有完全相同的子块 $\mA$ 与 $\mB_{ij}$，仅需在组装回 $d^2 \times d^2$ 矩阵时保持下标映射一致即可。}。进一步将 $9$ 维参数向量记作 $\mS = \{s_1, s_2, s_3, u_1, u_2, u_3, v_1, v_2, v_3\}$，作为 $\mF$ 在 $\mSigma$ 邻域内的局部双射参数化，则由多元复合函数链式法则与反函数求导定理可得：
+\[
+  \pdv{\mP}{\mF}(\mSigma) = \pdv{\mP}{\mS}(\mSigma)\pdv{\mS}{\mF}(\mSigma) = \pdv{\mP}{\mS}(\mSigma)\left(\pdv{\mF}{\mS}(\mSigma)\right)\inv.
+\]
+
+下面给出在 \emph{Mathematica} 中求解上述导数的完整符号计算代码。注意在零旋转点 $u_i = v_i = 0$ 处，$\vect{k} = \vect{r} / \abs{\vect{r}}$ 存在 $0/0$ 可去奇点，因此我们先令 $\{u_1, u_2, u_3, v_1, v_2, v_3\} = +\epsilon$（对应无穷小旋转），再令 $\epsilon \to 0^+$ 取单侧极限从而精确落到对角态 $\mF = \mSigma$：
+
+\begin{lstlisting}[language=Mathematica,caption={在对角空间符号推导三维应力导数 $\partial \mP / \partial \mF(\mSigma)$（Mathematica）}]
+dFdS=D[Flatten[F],{var}];
+dFdS0=dFdS/.{u1->e,u2->e,u3->e,v1->e,v2->e,v3->e};
+dFdS1=Limit[dFdS0,e->0,Direction->-1];
+dSdF0=Inverse[dFdS1];
+Phat=DiagonalMatrix[{t1[s1,s2,s3],t2[s1,s2,s3],t3[s1,s2,s3]}];
+P=U.Phat.Transpose[V];
+dPdS=D[Flatten[P],{var}];
+dPdS0=dPdS/.{u1->e,u2->e,u3->e,v1->e,v2->e,v3->e};
+dPdS1=Limit[dPdS0,e->0,Direction->-1];
+dPdF=Simplify[dPdS1.dSdF0];
+\end{lstlisting}
+
+注：\emph{Mathematica} 中 \texttt{Direction->-1} 表示从大于极限值的正侧趋近于零（即 $e \to 0^+$）。运行上述脚本后，\emph{Mathematica} 会直接输出完全由主伸长奇异值 $s_i$、对角应力 $\hat{P}_{ii} = t_i(s_1, s_2, s_3)$ 及其偏导数表出的解析闭式解，可直接转录到仿真代码中实现。
+
+正如 Stomakhin 等人~\cite{stomakhin2012energetically}所揭示的那样，若对上述 $9 \times 9$ 矩阵 $\pdv{\mP}{\mF}(\mSigma)$ 的行列下标按对角元与成对非对角元做对称重排（依次排列 $(11, 22, 33)$、$(12, 21)$、$(13, 31)$、$(23, 32)$），它会优美地解耦为一个高度稀疏的\textbf{块对角矩阵}，仅包含四个互不耦合的对角子块：一个 $3 \times 3$ 缩放耦合块 $\mA \in \R^{3 \times 3}$，以及三个 $2 \times 2$ 旋转/剪切耦合块 $\mB_{12}, \mB_{13}, \mB_{23} \in \R^{2 \times 2}$！各子块的显式表达式分别为：
+\[
+  \mA =
+  \begin{pmatrix}
+    \hat{\Psi}_{,\sigma_1 \sigma_1} & \hat{\Psi}_{,\sigma_1 \sigma_2} & \hat{\Psi}_{,\sigma_1 \sigma_3} \\
+    \hat{\Psi}_{,\sigma_2 \sigma_1} & \hat{\Psi}_{,\sigma_2 \sigma_2} & \hat{\Psi}_{,\sigma_2 \sigma_3} \\
+    \hat{\Psi}_{,\sigma_3 \sigma_1} & \hat{\Psi}_{,\sigma_3 \sigma_2} & \hat{\Psi}_{,\sigma_3 \sigma_3}
+  \end{pmatrix},
+\]
+以及（对 $1 \le i < j \le 3$）：
+\[
+  \mB_{ij} = \frac{1}{\sigma_i^2 - \sigma_j^2}
+  \begin{pmatrix}
+    \sigma_i \hat{\Psi}_{,\sigma_i} - \sigma_j \hat{\Psi}_{,\sigma_j} & \sigma_j \hat{\Psi}_{,\sigma_i} - \sigma_i \hat{\Psi}_{,\sigma_j} \\
+    \sigma_j \hat{\Psi}_{,\sigma_i} - \sigma_i \hat{\Psi}_{,\sigma_j} & \sigma_i \hat{\Psi}_{,\sigma_i} - \sigma_j \hat{\Psi}_{,\sigma_j}
+  \end{pmatrix}.
+\]
+这里我们采用简明偏导记号，将 $\pdv{\hat{\Psi}}{\sigma_i}$ 与 $\frac{\partial^2 \hat{\Psi}}{\partial \sigma_i \partial \sigma_j}$ 分别简记为 $\hat{\Psi}_{,\sigma_i}$ 与 $\hat{\Psi}_{,\sigma_i \sigma_j}$。由于分母中含有 $\sigma_i^2 - \sigma_j^2 = (\sigma_i - \sigma_j)(\sigma_i + \sigma_j)$，在具体本构下化简之后若仍保留分母项，则需要对可能引发除零奇异的分母做截断保护（clamping）：当两个主伸长近似相等（$\sigma_i \approx \sigma_j$，例如无形变初始态 $\sigma_1 = \sigma_2 = \sigma_3 = 1$），或者当两个带符号奇异值之和接近于零（$\sigma_i + \sigma_j \approx 0$，这在允许负奇异值的可翻转弹性约定~\cite{irving2004invertible,stomakhin2012energetically}下完全可能发生）时，直接除以 $\sigma_i^2 - \sigma_j^2$ 会引发严重的数值除零不稳定性。
+
+将 $\mB_{ij}$ 按部分分式展开（亦即按翻转/缩放剪切模态与扭转/纯旋转模态进行特征分解），可以得到极具实用价值的分解形式：
+\[
+  \mB_{ij} = \frac{1}{2}\frac{\hat{\Psi}_{,\sigma_i} - \hat{\Psi}_{,\sigma_j}}{\sigma_i - \sigma_j}
+  \begin{pmatrix}
+    1 & 1 \\
+    1 & 1
+  \end{pmatrix}
+  + \frac{1}{2}\frac{\hat{\Psi}_{,\sigma_i} + \hat{\Psi}_{,\sigma_j}}{\sigma_i + \sigma_j}
+  \begin{pmatrix}
+    1 & -1 \\
+    -1 & 1
+  \end{pmatrix}.
+\]
+仔细审视这两项的极限行为可以发现：由于各向同性模型的 $\hat{\Psi}$ 关于主伸长的任意置换对称不变，当 $\sigma_i \to \sigma_j$ 时必有 $\hat{\Psi}_{,\sigma_i} \to \hat{\Psi}_{,\sigma_j}$（差商极限即为可去奇点 $\hat{\Psi}_{,\sigma_i \sigma_i} - \hat{\Psi}_{,\sigma_i \sigma_j}$），因此第一项系数对常见各向同性模型通常都可以通过代数约分（或差商极限公式）稳健精确地算出，完全没有奇异性！（例如在下一章的二维 Neo-Hookean 模型中，该项可直接代数化简为解析无除零形式。）
+
+至于第二项分式 $\frac{\hat{\Psi}_{,\sigma_i} + \hat{\Psi}_{,\sigma_j}}{\sigma_i + \sigma_j}$，仅当 $\sigma_i + \sigma_j \to 0$ 时亦有 $\hat{\Psi}_{,\sigma_i} + \hat{\Psi}_{,\sigma_j} \to 0$，才能消去奇点；然而对于绝大多数有意义的弹性本构模型而言，这一条件通常\textbf{不成立}——因为若在退化或对称翻转态 $\sigma_i + \sigma_j = 0$ 处恢复力之和反而趋于零，意味着本构模型将难以从压扁退化或翻转构型中自我恢复。因此，在某些极端构型下该分式确实可能无界增长；在实际工程实现中，我们在执行除法前将其分母的幅值截断限制为不小于 $10^{-6}$（例如对无翻转正奇异值模型取 $\max(\sigma_i + \sigma_j, 10^{-6})$，对一般可翻转模型保持符号截断 $\abs{\sigma_i + \sigma_j} \ge 10^{-6}$），即可安全地有界化切线导数。此外，这一块对角结构还带来了一个巨大的附加收益：对 $9 \times 9$（或二维下 $4 \times 4$）切线模量矩阵 $\pdv{\mP}{\mF}$ 执行投影牛顿法所需的半正定（PSD）特征值投影，可等价拆解为分别对 $3 \times 3$ 小矩阵 $\mA$ 和三个 $2 \times 2$ 小矩阵 $\mB_{ij}$ 独立做特征值截断，计算极其低廉！
+
+对于二维情形（$d = 2$），平面旋转矩阵仅需单个转角参数 $\theta$ 即可完整参数化：
+\[
+  \mR =
+  \begin{pmatrix}
+    \cos\theta & -\sin\theta \\
+    \sin\theta & \cos\theta
+  \end{pmatrix}.
+\]
+相应的二维完整 \emph{Mathematica} 符号推导脚本简化为：
+
+\begin{lstlisting}[language=Mathematica,caption={二维对角空间应力导数 $\partial \mP / \partial \mF(\mSigma)$ 符号推导（Mathematica）}]
+id=IdentityMatrix[2];
+var={s1,s2,u1,v1};
+S=DiagonalMatrix[{s1,s2}];
+U={{Cos[u1],-Sin[u1]},{Sin[u1],Cos[u1]}};
+V={{Cos[v1],-Sin[v1]},{Sin[v1],Cos[v1]}};
+F=U.S.Transpose[V];
+dFdS=D[Flatten[F],{var}];
+dFdS0=dFdS/.{u1->e,v1->e};
+dFdS1=Limit[dFdS0,e->0,Direction->-1];
+dSdF0=Inverse[dFdS1];
+Phat=DiagonalMatrix[{t1[s1,s2],t2[s1,s2]}];
+P=U.Phat.Transpose[V];
+dPdS=D[Flatten[P],{var}];
+dPdS0=dPdS/.{u1->e,v1->e};
+dPdS1=Limit[dPdS0,e->0,Direction->-1];
+dPdF=Simplify[dPdS1.dSdF0];
+\end{lstlisting}
+
+在二维情形下，展平后的 $4 \times 4$ 矩阵 $\pdv{\mP}{\mF}(\mSigma)$ 仅包含一个 $2 \times 2$ 缩放子块 $\mA$ 和唯一一个 $2 \times 2$ 旋转/剪切子块 $\mB_{12}$。
+
+\section{小结}
+\label{sec:ch14-summary}
+
+应力是定量刻画连续介质内部拉压与剪切作用强度的张量场。在超弹性材料力学中，\textbf{第一类 Piola-Kirchhoff 应力张量} $\mP$ 扮演着核心枢纽角色：它被直接定义为应变能密度函数 $\Psi$ 关于形变梯度 $\mF$ 的一阶偏导数（$\mP = \pdv{\Psi}{\mF}$），从而建立了超弹性体应力与应变之间的非线性\textbf{本构关系}。
+
+在实际数值计算——尤其是面向大步长\textbf{固体动力学隐式时间积分}的投影牛顿求解器——中，高效、稳健地计算一阶应力 $\mP$ 及其四阶切线导数 $\pdv{\mP}{\mF}$（以及半正定投影）至关重要。通过充分利用各向同性材料在极奇异值分解对角空间中的旋转协变性与块对角稀疏结构（将 $9 \times 9$ 或 $4 \times 4$ 导数矩阵解耦为小尺寸子块 $\mA$ 与 $\mB_{ij}$），一切复杂的矩阵张量求导都被归结为标量能量 $\hat{\Psi}$ 关于主伸长 $\sigma_i$ 的一阶与二阶偏导数计算。
+
+在下一章中，我们将把前几章建立的运动学、Neo-Hookean 对数体积障碍应变能以及本章的对角空间应力导数投影理论融会贯通，构建一套完整的二维\textbf{无翻转超弹性固体仿真器}，并在\cref{sec:ch11-compress-square} 的顶板剧烈挤压正方形场景上彻底攻克单元翻转难题。
