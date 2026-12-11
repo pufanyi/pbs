@@ -23,14 +23,47 @@ LaTeX book template for studying and translating [*Physics-Based Simulation*](ht
     │   ├── ch02-optimization-framework.tex
     │   ├── ch03-projected-newton.tex
     │   └── ch04-case-study-2d-mass-spring.tex
-    └── part02-boundary/
-        ├── ch05-dirichlet-boundary-conditions.tex
-        ├── ch06-slip-dirichlet-boundary-conditions.tex
-        ├── ch07-distance-barrier.tex
-        ├── ch08-filter-line-search.tex
-        ├── ch09-frictional-contact.tex
-        ├── ch10-case-study-square-on-slope.tex
-        └── ch11-moving-boundary-conditions.tex
+    ├── part02-boundary/
+    │   ├── ch05-dirichlet-boundary-conditions.tex
+    │   ├── ch06-slip-dirichlet-boundary-conditions.tex
+    │   ├── ch07-distance-barrier.tex
+    │   ├── ch08-filter-line-search.tex
+    │   ├── ch09-frictional-contact.tex
+    │   ├── ch10-case-study-square-on-slope.tex
+    │   └── ch11-moving-boundary-conditions.tex
+    ├── part03-hyperelasticity/
+    │   ├── ch12-kinematics-theory.tex
+    │   ├── ch13-strain-energy.tex
+    │   ├── ch14-stress-and-derivatives.tex
+    │   └── ch15-case-study-inversion-free-elasticity.tex
+    ├── part04-governing-equations/
+    │   ├── ch16-strong-and-weak-forms.tex
+    │   ├── ch17-discretization-of-weak-forms.tex
+    │   └── ch18-boundary-conditions-and-frictional-contact.tex
+    ├── part05-fem/
+    │   ├── ch19-linear-finite-elements.tex
+    │   ├── ch20-piecewise-linear-boundaries.tex
+    │   ├── ch21-case-study-2d-self-contact.tex
+    │   ├── ch22-2d-frictional-self-contact.tex
+    │   ├── ch23-3d-elastodynamics.tex
+    │   └── ch24-3d-frictional-self-contact.tex
+    ├── part06-spatial-reductions/
+    │   ├── ch25-rigid-body-simulation.tex
+    │   └── ch26-modal-reductions.tex
+    ├── part07-mpm/
+    │   ├── ch27-spatial-and-temporal-discretization.tex
+    │   ├── ch28-plasticity-and-viscosity.tex
+    │   ├── ch29-boundary-treatments.tex
+    │   ├── ch30-case-study-colliding-elastic-blocks.tex
+    │   └── ch31-case-study-plastic-material-models.tex
+    ├── part08-pbd/
+    │   ├── ch32-position-based-dynamics.tex
+    │   ├── ch33-case-study-cloth-simulation.tex
+    │   ├── ch34-case-study-mesh-simulation.tex
+    │   ├── ch35-case-study-position-based-fluids.tex
+    │   └── ch36-other-common-constraints.tex
+    └── part09-special-topics/
+        └── ch37-linear-system.tex
 ```
 
 ## Build
