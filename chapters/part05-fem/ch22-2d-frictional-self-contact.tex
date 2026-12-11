@@ -1,0 +1,251 @@
+\chapter{二维摩擦自接触*}
+\label{ch:2d-frictional-self-contact}
+
+在\cref{ch:case-study-2d-self-contact} 完成的二维无摩擦自接触代码基础上，本章将进一步动手实现二维摩擦自接触仿真。本章完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{8\_self\_friction} 目录；
+  \item \href{https://github.com/MuGdxy/muda}{MUDA}（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/8\_self\_friction} 目录。
+\end{itemize}
+
+为保持简洁清晰，本章重点实现\textbf{半隐式摩擦}（semi-implicit friction）：即将法向接触力大小 $\lambda$ 与切向投影算子 $T$ 显式滞后离散在上一时间步的状态上，且每个时间步仅执行一次非线性优化求解，不再额外运行收敛至全隐式摩擦解的外层不动点迭代（参见\cref{ch:frictional-contact}）。结合增量势接触（IPC）对动静摩擦过渡的光滑近似，在优化时间积分框架中引入摩擦自接触就如同额外累加一项势能一样直接自然。
+
+\section{离散化与近似}
+\label{sec:ch22-disc-and-approx}
+
+回顾\cref{eq:lec18:smooth-frict}，单位面积上的摩擦力（即接触界面处的摩擦面力）定义为：
+\[
+  \vect{T}_F(\vX, t) = -\mu \norm{\vect{T}_C(\vX, t)}\, f\bigl(\norm{\vect{V}_F(\vX, t)}\bigr)\, \vect{s}\bigl(\vect{V}_F(\vX, t)\bigr),
+\]
+其中 $\mu$ 为摩擦系数，$\vect{T}_C$ 为法向接触面力，$\vect{V}_F$ 为接触点处的切向相对滑移速度。方向函数 $\vect{s}(\vect{V}_F)$ 在 $\norm{\vect{V}_F} > 0$ 时取单位滑移方向 $\frac{\vect{V}_F}{\norm{\vect{V}_F}}$，而在静止状态 $\norm{\vect{V}_F} = 0$ 时可取与接触外法向 $\vect{N}(\vX, t)$ 正交的任意单位向量；此外，摩擦幅值缩放函数 $f$ 关于 $\vect{V}_F$ 同样是非光滑的：当 $\norm{\vect{V}_F} > 0$ 时恒有 $f(\norm{\vect{V}_F}) = 1$，而当 $\norm{\vect{V}_F} = 0$ 时则取集合值 $f(\norm{\vect{V}_F}) \in [0, 1]$。
+
+需要特别强调的是，在连续时间设定下，非保守的摩擦力并不存在对应的标量势能函数。然而，与\cref{ch:frictional-contact} 的思想一致，一旦我们将法向接触力大小与切向投影算子显式滞后离散到上一时间步，并对阶跃缩放函数 $f$ 施以光滑磨光近似，第 $n+1$ 个时间步的摩擦面力关于当前空间位置 $\vx^{n+1}$ 便恢复了严格可积性：
+\[
+  \vect{T}^{n+1}_F(\vX)
+  \approx -\pdv{D^{n+1}(\vX)}{\vx^{n+1}(\vX)}
+  = -\frac{\partial \Bigl(\mu \norm{\vect{T}^{n}_C(\vX)}\, f_0\bigl(\norm{\bar{\vect{V}}^{n+1}_F(\vX)\hat{h}}\bigr)\Bigr)}{\partial \vx^{n+1}(\vX)}.
+\]
+这里，近似切向相对滑移速度定义为
+\[
+  \bar{\vect{V}}^{n+1}_F(\vX) = \bigl(\mI - \vect{N}^{n}(\vX)\vect{N}^{n}(\vX)\T\bigr)\bigl(\vect{V}^{n+1}(\vX) - \vect{V}^{n+1}(\vX_2)\bigr),
+\]
+其中 $\vect{N}^{n}$ 与 $\vX_2$ 分别表示上一时间步中点 $\vX$ 处的接触法向量以及与点 $\vX$ 发生接触的对应物质点；$\hat{h}\mI = (\partial v / \partial x)\inv$；磨光原函数 $f_0(y)$ 为：
+\[
+  f_0(y) =
+  \begin{cases}
+    -\dfrac{y^3}{3\epsilon_v^2 \hat{h}^2} + \dfrac{y^2}{\epsilon_v \hat{h}} + \dfrac{\epsilon_v \hat{h}}{3}, & y \in [0, \epsilon_v \hat{h}), \\[1.2ex]
+    y, & y \ge \epsilon_v \hat{h}.
+  \end{cases}
+\]
+
+由此，在考虑固体自接触的情形下，整个接触边界 $\Gamma_C$ 上的近似摩擦总势能可写为：
+\[
+  \int_{\Gamma_C} \frac{1}{2}\mu \norm{\vect{T}^{n}_C(\vX)}\, f_0\bigl(\norm{\bar{\vect{V}}^{n+1}_F(\vX)\hat{h}}\bigr) \dd s(\vX),
+\]
+其中系数 $\frac{1}{2}$ 源于边界积分在遍历整个 $\Gamma_C$ 时对每一对相互接触点之间的摩擦作用重复计入了两次（这与\cref{ch:boundary-conditions-and-frictional-contact} 中自接触法向障碍势能的 $\frac{1}{2}$ 因子来源完全相同）。
+
+将二维固体边界曲线离散为分段线性折线，并沿用\cref{ch:piecewise-linear-boundaries} 的处理方式用求和算子近似法向接触力分量中的 $\max$ 算子，即可导出空间半离散后的摩擦势能：
+\[
+  \begin{aligned}
+    \int_{\Gamma_C} \sum_{e \in \mathcal{E} - I(\vX)} \frac{1}{2}\mu &\left(-\pdv{b\bigl(d^{\mathrm{PE}}(\vx^{n}(\vX), e), \hat{d}\bigr)}{d}\right) \\
+    &\cdot f_0\bigl(\norm{\bar{\vect{V}}^{n+1}_F(\vX, e)\hat{h}}\bigr) \dd s(\vX).
+  \end{aligned}
+\]
+上式中，$d^{\mathrm{PE}}(\vx^{n}(\vX), e)$ 表示上一时间步中点 $\vx^{n}(\vX)$ 到边界边 $e$ 的点-边（PE）无符号距离，$\mathcal{E}$ 为全体边界边的集合，$I(\vX)$ 为包含点 $\vX$ 的邻接边界边集合；$\bar{\vect{V}}^{n+1}_F(\vX, e)$ 则表示将接触法向与最近点位置滞后固定在上一时间步时的点-边对近似切向相对滑移速度（具体构造见下一节）。
+
+进一步选取各边界节点 $\hat{a}$ 作为求积点来数值近似边界积分，最终便得到全离散的摩擦势能：
+\[
+  \begin{aligned}
+    P_f(x)
+    &= \sum_{\hat{a}} A_{\hat{a}} \sum_{e \in \mathcal{E} - I(\vX_{\hat{a}})} \frac{1}{2}\mu \left(-\pdv{b\bigl(d^{\mathrm{PE}}(\vx^{n}_{\hat{a}}, e), \hat{d}\bigr)}{d}\right) \\
+    &\qquad\qquad\qquad\qquad \cdot f_0\bigl(\norm{\bar{\vect{V}}^{n+1}_F(\vX_{\hat{a}}, e)\hat{h}}\bigr) \\
+    &= \sum_{k \in \{(\hat{a}, e)\}} \mu \lambda_k^{n}\, f_0\bigl(\norm{\bar{\vv}_k \hat{h}}\bigr),
+  \end{aligned}
+\]
+其中
+\[
+  A_{\hat{a}} = \frac{\norm{\vX_{\hat{a}} - \vX_{\hat{a}-1}} + \norm{\vX_{\hat{a}} - \vX_{\hat{a}+1}}}{2}
+\]
+为边界节点 $\hat{a}$ 的边界长度求积权重。记 $\bar{\vv}_k = \bar{\vect{V}}^{n+1}_F(\vX_{\hat{a}}, e)$ 以及
+\[
+  \lambda^{n}_k = \frac{1}{2} A_{\hat{a}} \left(-\pdv{b\bigl(d^{\mathrm{PE}}(\vx^{n}_{\hat{a}}, e), \hat{d}\bigr)}{d}\right),
+\]
+不难发现 $P_f(x)$ 的全离散表达式与我们在\cref{eq:lec9:fric_potential} 中直接导出的离散摩擦势能形式完全一致，唯一区别仅在于此处的接触对索引 $k$ 遍历的是固体边界上所有非邻接的“边界点-边界边”对 $(\hat{a}, e)$。
+
+有了光滑半隐式摩擦势能的这一离散表达，接下来只需明确如何针对点-边接触对预计算 $\lambda^{n}_k$ 与近似切向相对速度 $\bar{\vv}_k$，进而编码实现 $P_f(x)$ 的函数值、梯度与海森矩阵并组装进优化求解器即可。
+
+\section{预计算法向与切向信息}
+\label{sec:ch22-precompute}
+
+为了保证时间离散后的摩擦力严格可积，必须将法向力幅值与切空间几何信息显式固定在上一时间步。由于这些量在当前时间步的整个牛顿优化过程中均保持为常数，只需在每个时间步开始时利用步初构型 $\xn$ 预计算一次即可。
+
+首先，我们需要基于 $\xn$ 为每对激活的点-边对计算滞后法向接触力大小 $\lambda^{n}$。回顾\cref{ch:case-study-2d-self-contact}，我们在代码中以\textbf{距离平方} $d^{\mathrm{PE}}_{\mathrm{sq}} = (d^{\mathrm{PE}})^2$ 作为障碍函数 $b(\cdot)$ 的输入自变量；因此，计算关于真实距离 $d^{\mathrm{PE}}$ 的偏导数 $\lambda^{n}_{\hat{a}, e}$ 时，需应用链式法则：
+\[
+  \begin{aligned}
+    \lambda^{n}_{\hat{a}, e}
+    &= \frac{1}{2} A_{\hat{a}} \left(-\pdv{b\bigl(d^{\mathrm{PE}}_{\mathrm{sq}}(\vx^{n}_{\hat{a}}, e), \hat{d}^2\bigr)}{d^{\mathrm{PE}}}\right) \\
+    &= \frac{1}{2} A_{\hat{a}} \left(-\pdv{b\bigl(d^{\mathrm{PE}}_{\mathrm{sq}}(\vx^{n}_{\hat{a}}, e), \hat{d}^2\bigr)}{d^{\mathrm{PE}}_{\mathrm{sq}}} \pdv{d^{\mathrm{PE}}_{\mathrm{sq}}}{d^{\mathrm{PE}}}\right) \\
+    &= \frac{1}{2} A_{\hat{a}} \left(-\pdv{b\bigl(d^{\mathrm{PE}}_{\mathrm{sq}}(\vx^{n}_{\hat{a}}, e), \hat{d}^2\bigr)}{d^{\mathrm{PE}}_{\mathrm{sq}}}\right) 2 d^{\mathrm{PE}}.
+  \end{aligned}
+\]
+根据以距离平方为输入的缩放对数障碍函数（\cref{eq:lec21:scaled_barrier_func}），求导可得：
+\[
+  \pdv{b(d_{\mathrm{sq}}, \hat{d}^2)}{d_{\mathrm{sq}}} =
+  \begin{cases}
+    \dfrac{\kappa}{8}\hat{d}\left(\dfrac{1}{\hat{d}^2}\ln\dfrac{d_{\mathrm{sq}}}{\hat{d}^2} + \dfrac{1}{d_{\mathrm{sq}}}\left(\dfrac{d_{\mathrm{sq}}}{\hat{d}^2} - 1\right)\right), & d < \hat{d}, \\[1.4ex]
+    0, & d \ge \hat{d}.
+  \end{cases}
+\]
+
+\begin{remark}[摩擦接触对集合与法向接触对集合的差异]
+  \label{rm:lec22:set_difference_friction}
+  在半隐式摩擦框架下，参与摩擦计算的点-边接触对集合在每个时间步内是\textbf{固定不变}的，这一点与随迭代构型动态变化的法向接触障碍对集合截然不同：摩擦接触对集合仅包含在步初构型下满足 $d^{\mathrm{PE}}(\vx^{n}_{\hat{a}}, e) < \hat{d}$ 的点-边对，在整个时间步对优化变量 $\xnp$ 的迭代求解过程中不会增删改变。
+\end{remark}
+
+接下来考察切向几何信息的预计算，其核心在于将接触法向量以及边上最近点的\term{重心坐标}{barycentric coordinate}（线性插值参数）冻结为常数。对于第 $k$ 对点-边接触对，记顶点与边两个端点的全局节点索引分别为 $p$、$e_0$ 与 $e_1$，则真实的切向相对滑移速度可写为：
+\[
+  \vv_k = (\mI - \vn \vn\T)\Bigl(\vv_p - \bigl((1 - r)\vv_{e_0} + r\vv_{e_1}\bigr)\Bigr),
+\]
+其中
+\[
+  r = \argmin_{c} \norm[\big]{\vx_p - \bigl((1 - c)\vx_{e_0} + c\vx_{e_1}\bigr)}
+\]
+为最近点在边所在直线上的重心坐标参数，而接触单位法向量为
+\[
+  \vn = \frac{\vx_p - \bigl((1 - r)\vx_{e_0} + r\vx_{e_1}\bigr)}{\norm[\big]{\vx_p - \bigl((1 - r)\vx_{e_0} + r\vx_{e_1}\bigr)}}.
+\]
+可以看到，精确的 $r$ 与 $\vn$ 均依赖于当前未知位置 $\vx$，这使得直接对 $\vv_k$ 构造原函数积分极为困难。反之，若改用上一时间步的位置 $\vx^{n}$ 预先计算并冻结 $\vn^{n}$ 与 $r^{n}$，便得到半隐式切向相对滑移速度：
+\[
+  \bar{\vv}_k = \bigl(\mI - \vn^{n}(\vn^{n})\T\bigr)\Bigl(\vv_p - \bigl((1 - r^{n})\vv_{e_0} + r^{n}\vv_{e_1}\bigr)\Bigr).
+\]
+此时表达式中唯有节点速度 $\vv_p, \vv_{e_0}, \vv_{e_1}$ 线性依赖于当前优化变量 $\xnp$，从而使势能积分与导数求取都变得十分直接。若引入点与边接触点之间的三维/二维全空间相对速度中间变量
+\[
+  \hat{\vv}_k = \vv_p - \bigl((1 - r^{n})\vv_{e_0} + r^{n}\vv_{e_1}\bigr),
+\]
+则立得链式雅可比矩阵：
+\[
+  \pdv{\bar{\vv}_k}{\hat{\vv}_k} = \mI - \vn^{n}(\vn^{n})\T,
+  \qquad
+  \pdv{\hat{\vv}_k}{[\vx_p\T,\ \vx_{e_0}\T,\ \vx_{e_1}\T]\T}
+  = \frac{1}{\hat{h}}
+  \begin{bmatrix}
+    \mI & (r^{n} - 1)\mI & -r^{n}\mI
+  \end{bmatrix}.
+\]
+
+\subsection{代码实现}
+
+下面结合代码查看具体实现。代码~\ref{imp:lec22:contact_point_and_normal} 在给定点与边两端点坐标后，通过将 $\vx_p$ 正交投影到边所在直线上，计算接触法向量 $\vn$ 以及最近点的插值参数 $r$（注意当投影点落在边段端点外侧时，分别按点-点情形计算法向量 $\vn$）。
+
+\begin{lstlisting}[language=Python,caption={计算接触最近点参数与法向量（\texttt{PointEdgeDistance.py}）},label={imp:lec22:contact_point_and_normal}]
+# compute normal and the parameterization of the closest point on the edge
+def tangent(p, e0, e1):
+    e = e1 - e0
+    ratio = np.dot(e, p - e0) / np.dot(e, e)
+    if ratio < 0:    # point(p)-point(e0) expression
+        n = p - e0
+    elif ratio > 1:  # point(p)-point(e1) expression
+        n = p - e1
+    else:            # point(p)-line(e0e1) expression
+        n = p - ((1 - ratio) * e0 + ratio * e1)
+    return [n / np.linalg.norm(n), ratio]
+\end{lstlisting}
+
+随后，代码~\ref{imp:lec22:fric_precomp} 遍历所有距离小于阈值 $\hat{d}$ 的非邻接边界点-边对，按前述链式法则计算 $\mu \lambda^{n}$，并调用 \texttt{PE.tangent()} 求取冻结法向量 $\vn^{n}$ 与插值参数 $r^{n}$（注意当最近点落在端点外侧时，代码~\ref{imp:lec22:fric_precomp} 若在实现中需约束边上最近点，可结合具体点-边距离分支或按上述投影比值插值；此处保持与教程代码完全一致）。与\cref{ch:frictional-contact} 及\cref{ch:case-study-square-on-slope} 相同，这段预计算逻辑在每个时间步伊始由 \texttt{time\_integrator.py} 调用一次，并将各摩擦接触对的数据打包存入列表 \texttt{mu\_lambda\_self}，传递给后续的摩擦势能、梯度与海森矩阵计算函数。
+
+\begin{lstlisting}[language=Python,caption={半隐式摩擦预计算（\texttt{BarrierEnergy.py}）},label={imp:lec22:fric_precomp}]
+    # self-contact
+    mu_lambda_self = []
+    dhat_sqr = dhat * dhat
+    for xI in bp:
+        for eI in be:
+            if xI != eI[0] and xI != eI[1]: # do not consider a point and its incident edge
+                d_sqr = PE.val(x[xI], x[eI[0]], x[eI[1]])
+                if d_sqr < dhat_sqr:
+                    s = d_sqr / dhat_sqr
+                    # since d_sqr is used, need to divide by 8 not 2 here for consistency to linear elasticity
+                    # also, lambda = -\partial b / \partial d = -(\partial b / \partial d^2) * (\partial d^2 / \partial d)
+                    mu_lam = mu * -0.5 * contact_area[xI] * dhat * (kappa / 8 * (math.log(s) / dhat_sqr + (s - 1) / d_sqr)) * 2 * math.sqrt(d_sqr)
+                    [n, r] = PE.tangent(x[xI], x[eI[0]], x[eI[1]]) # normal and closest point parameterization on the edge
+                    mu_lambda_self.append([xI, eI[0], eI[1], mu_lam, n, r])
+\end{lstlisting}
+
+\section{摩擦势能及其导数}
+\label{sec:ch22-fric-and-derivatives}
+
+预计算好每个摩擦点-边对的 $\mu\lambda^{n}$、$r^{n}$ 与 $\vn^{n}$ 后，便可便捷地计算自接触摩擦势能的函数值（代码~\ref{imp:lec22:fric_val}）、梯度（代码~\ref{imp:lec22:fric_grad}）与海森矩阵（代码~\ref{imp:lec22:fric_hess}），并将其累加至增量势优化目标中。
+
+\begin{lstlisting}[language=Python,caption={自接触摩擦势能函数值计算（\texttt{FrictionEnergy.py}）},label={imp:lec22:fric_val}]
+    # self-contact:
+    for i in range(0, len(mu_lambda_self)):
+        [xI, eI0, eI1, mu_lam, n, r] = mu_lambda_self[i]
+        T = np.identity(2) - np.outer(n, n)
+        rel_v = v[xI] - ((1 - r) * v[eI0] + r * v[eI1])
+        vbar = np.transpose(T).dot(rel_v)
+        sum += mu_lam * f0(np.linalg.norm(vbar), epsv, hhat)
+\end{lstlisting}
+
+在计算梯度与海森矩阵时，我们以相对速度 $\hat{\vv}_k$ 作为中间变量来组织代码结构。记第 $k$ 对摩擦接触对的局部摩擦势能为 $D_k(x) = \mu \lambda_k^{n} f_0(\norm{\bar{\vv}_k \hat{h}})$，由链式法则有：
+\[
+  \grad P_f(x) = \sum_{k} \left(\pdv{\hat{\vv}_k}{x}\right)\T \pdv{D_k(x)}{\hat{\vv}_k},
+  \qquad
+  \grad^2 P_f(x) = \sum_{k} \left(\pdv{\hat{\vv}_k}{x}\right)\T \ppdv{D_k(x)}{\hat{\vv}_k} \pdv{\hat{\vv}_k}{x},
+\]
+其中 $D_k$ 关于中间相对速度 $\hat{\vv}_k$ 的一阶与二阶导数形式与\cref{ch:frictional-contact}（以及\cref{ch:case-study-square-on-slope} 中单节点对固定斜坡的摩擦导数，其中 $\hat{h}$ 因子已归入局部海森项 \texttt{hess\_rel\_v}）完全一致，只需再按权重 $[1,\ -(1 - r^{n}),\ -r^{n}]$ 分发回点与边两个端点的自由度即可。
+
+\begin{lstlisting}[language=Python,caption={自接触摩擦势能梯度计算（\texttt{FrictionEnergy.py}）},label={imp:lec22:fric_grad}]
+    # self-contact:
+    for i in range(0, len(mu_lambda_self)):
+        [xI, eI0, eI1, mu_lam, n, r] = mu_lambda_self[i]
+        T = np.identity(2) - np.outer(n, n)
+        rel_v = v[xI] - ((1 - r) * v[eI0] + r * v[eI1])
+        vbar = np.transpose(T).dot(rel_v)
+        g_rel_v = mu_lam * f1_div_vbarnorm(np.linalg.norm(vbar), epsv) * T.dot(vbar)
+        g[xI] += g_rel_v
+        g[eI0] += g_rel_v * -(1 - r)
+        g[eI1] += g_rel_v * -r
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={自接触摩擦势能海森矩阵计算（\texttt{FrictionEnergy.py}）},label={imp:lec22:fric_hess}]
+    # self-contact:
+    for i in range(0, len(mu_lambda_self)):
+        [xI, eI0, eI1, mu_lam, n, r] = mu_lambda_self[i]
+        T = np.identity(2) - np.outer(n, n)
+        rel_v = v[xI] - ((1 - r) * v[eI0] + r * v[eI1])
+        vbar = np.transpose(T).dot(rel_v)
+        vbarnorm = np.linalg.norm(vbar)
+        inner_term = f1_div_vbarnorm(vbarnorm, epsv) * np.identity(2)
+        if vbarnorm != 0:
+            inner_term += f_hess_term(vbarnorm, epsv) / vbarnorm * np.outer(vbar, vbar)
+        hess_rel_v = mu_lam * T.dot(utils.make_PSD(inner_term)).dot(np.transpose(T)) / hhat
+        index = [xI, eI0, eI1]
+        d_rel_v_dv = [1, -(1 - r), -r]
+        for nI in range(0, 3):
+            for nJ in range(0, 3):
+                for c in range(0, 2):
+                    for r in range(0, 2):
+                        IJV[0].append(index[nI] * 2 + r)
+                        IJV[1].append(index[nJ] * 2 + c)
+                        IJV[2] = np.append(IJV[2], d_rel_v_dv[nI] * d_rel_v_dv[nJ] * hess_rel_v[r, c])
+\end{lstlisting}
+
+完成上述全部实现后，我们便可在带摩擦自接触的设定下运行“顶板挤压双正方形”算例（见\cref{fig:lec22:compress_2_squares_fric}）。从仿真序列可以清晰观察到：一旦上下两个错位放置的正方形发生接触，它们相互之间以及与地面之间较大的摩擦力（$\mu = 0.4$）有效阻止了接触面的切向打滑；随着顶板不断下压，切向摩擦自锁力矩促使两个正方形整体沿逆时针方向翻转，直至两者之间的接触界面转至接近竖直方向并最终彼此脱离、并排落在地面上（对比\cref{fig:lec21:compress_2_squares} 中无摩擦时上下表面直接水平滑开的运动形态，物理差异一目了然）。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch22/compress_2_squares_fric.tikz}}
+  \caption[两个弹性正方形落到地面并受顶板下压时的摩擦自接触仿真]{\textbf{两个弹性正方形落到地面并受顶板下压时的摩擦自接触仿真。}任意接触表面之间的摩擦系数均设为 $0.4$，较大的摩擦力抑制了本场景中接触面间的相对滑移，促使两个正方形在顶板下压过程中发生逆时针翻转；当两者的接触界面转至接近竖直方向时，两个正方形最终彼此分离。}
+  \label{fig:lec22:compress_2_squares_fric}
+\end{figure}
+
+\section{小结}
+\label{sec:ch22-summary}
+
+本章基于点-边接触对的无符号距离平方，在二维有限元框架下完整实现了半隐式摩擦自接触，并将其无缝纳入时间步进的非线性优化求解器中。
+
+我们首先从连续介质边界积分出发，通过半隐式时间滞后离散以及动静摩擦过渡的 $C^1$ 磨光近似，使原本非保守的摩擦力恢复了可积性；随后沿用与法向障碍势能相同的分段线性折线离散与边界节点求积格式，导出了离散摩擦势能 $P_f(x)$。
+
+接着，我们详细推导了点-边接触对的滞后法向接触力大小 $\lambda^{n}$、接触法向量 $\vn^{n}$ 以及边上最近点重心坐标参数 $r^{n}$ 的预计算方法。这些几何与力幅值参数在每个时间步开始时仅需计算一次，并在本步优化过程中保持恒定；需要留意的是，每个时间步参与摩擦计算的点-边接触对集合同样在步初固定，与随优化变量动态更新的法向障碍接触对集合并不相同。
+
+最后，我们借助相对速度中间变量 $\hat{\vv}_k$ 与链式法则，清晰有序地实现了离散自接触摩擦势能及其梯度、海森矩阵的组装计算。
+
+至此，我们已经全面掌握了兼具\textbf{无翻转超弹性动力学}（inversion-free elastodynamics）与\textbf{无穿透摩擦自接触}（interpenetration-free frictional self-contact）的二维固体有限元仿真器的理论基础与工程实现。在接下来的两章中，我们将进一步探索把这套完整体系从二维推广至三维空间所需的关键技术步骤！

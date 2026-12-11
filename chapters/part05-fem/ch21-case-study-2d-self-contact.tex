@@ -1,0 +1,388 @@
+\chapter{案例研究：二维自接触*}
+\label{ch:case-study-2d-self-contact}
+
+至此，我们已经完成了从弹性动力学与摩擦接触连续弱形式到线性有限元离散表述的理论衔接。现在，让我们将这套离散理论落实到具体的代码实现中。在本章中，我们将在前文\cref{ch:case-study-inversion-free-elasticity} 所编写的二维无翻转超弹性 Python 仿真器基础上，进一步实现二维无摩擦自接触（frictionless self-contact）；带摩擦的二维自接触将在下一章（\cref{ch:2d-frictional-self-contact}）中继续实现。
+
+本章完整的可执行代码分别位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{7\_self\_contact} 目录；
+  \item \href{https://github.com/MuGdxy/muda}{MUDA}（GPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial-gpu} 下的 \texttt{simulators/7\_self\_contact} 目录。
+\end{itemize}
+
+\section{场景设置与边界单元收集}
+\label{sec:ch21-scene-setup}
+
+首先，我们搭建一个包含两个弹性正方形的新测试场景：两个上下错开的正方形同时下落至地面，随后受不断下降的水平顶板挤压，从而在两个正方形之间触发剧烈的表面接触。
+
+\begin{lstlisting}[language=Python,caption={仿真场景设置（\texttt{simulator.py}）},label={imp:lec21:sim_setup}]
+# simulation setup
+side_len = 0.45
+rho = 1000      # density of square
+E = 1e5         # Young's modulus
+nu = 0.4        # Poisson's ratio
+n_seg = 2       # num of segments per side of the square
+h = 0.01        # time step size in s
+DBC = [(n_seg + 1) * (n_seg + 1) * 2]   # dirichlet node index
+DBC_v = [np.array([0.0, -0.5])]         # dirichlet node velocity
+DBC_limit = [np.array([0.0, -0.7])]     # dirichlet node limit position
+ground_n = np.array([0.0, 1.0])         # normal of the slope
+ground_n /= np.linalg.norm(ground_n)    # normalize ground normal vector just in case
+ground_o = np.array([0.0, -1.0])        # a point on the slope
+mu = 0.4        # friction coefficient of the slope
+
+# initialize simulation
+[x, e] = square_mesh.generate(side_len, n_seg)       # node positions and triangle node indices of the top square
+e = np.append(e, np.array(e) + [len(x)] * 3, axis=0) # add triangle node indices of the bottom square
+x = np.append(x, x + [side_len * 0.1, -side_len * 1.1], axis=0) # add node positions of the bottom square
+\end{lstlisting}
+
+在上述代码第 8 行（对应完整 \texttt{simulator.py} 文件的第 17 行）中，由于现在场景中包含两个正方形，我们将顶板原点的自由度索引从 \texttt{(n\_seg + 1) * (n\_seg + 1)} 更新为 \texttt{(n\_seg + 1) * (n\_seg + 1) * 2}。代码第 17 行（完整文件第 26 行）首先生成位于上方的第一个正方形网格，第 18--19 行（完整文件第 27--28 行）则通过复制节点与单元索引并施加平移偏移量生成下方的第二个正方形。
+
+由此便建立起如\cref{fig:lec21:initial_frame} 所示的初始场景构型。当然，在尚未加入自接触处理之前，这两个正方形在运动过程中只会彼此穿过而无法发生任何力学交互。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.46\textwidth}{!}{\input{figures/ch21/initial.tikz}}
+  \caption[包含两个下落弹性正方形的初始场景构型]{\textbf{包含两个下落弹性正方形的初始场景构型。}上下两个轻微水平错开的弹性正方形将落向地面并受顶板下压。}
+  \label{fig:lec21:initial_frame}
+  \label{fig:lec21:init_config}
+\end{figure}
+
+为了处理网格间的接触与自接触，我们首先需要从三角形网格中提取出所有的边界几何基元。在二维空间中，这意味着找出位于网格外边界上的所有边界节点与边界边——接触排斥力将施加在所有距离接近且互不关联（即点不是该边端点）的“边界点-边界边”对上。下面给出的函数利用有向半边（half-edge）集合快速识别出给定三角形网格的全部边界节点与边界边：
+
+\begin{lstlisting}[language=Python,caption={收集边界节点与边界边（\texttt{square\_mesh.py}）},label={imp:lec21:find_boundary}]
+def find_boundary(e):
+    # index all half-edges for fast query
+    edge_set = set()
+    for i in range(0, len(e)):
+        for j in range(0, 3):
+            edge_set.add((e[i][j], e[i][(j + 1) % 3]))
+
+    # find boundary points and edges
+    bp_set = set()
+    be = []
+    for eI in edge_set:
+        if (eI[1], eI[0]) not in edge_set:
+            # if the inverse edge of a half-edge does not exist,
+            # then it is a boundary edge
+            be.append([eI[0], eI[1]])
+            bp_set.add(eI[0])
+            bp_set.add(eI[1])
+    return [list(bp_set), be]
+\end{lstlisting}
+
+该函数在 \texttt{simulator.py} 初始化阶段调用一次，提取出的边界节点列表 \texttt{bp} 与边界边列表 \texttt{be} 随后传入时间积分器，供障碍势能求值、梯度与海森矩阵组装以及滤波线搜索共同使用。
+
+\section{点-边距离}
+\label{sec:ch21-point-edge-dist}
+
+接下来，我们需要计算点-边距离及其一阶、二阶导数，以便组装接触力及其雅可比矩阵。对于空间中的一个节点 $\vp$ 与一条线段 $\vect{e}_0 \vect{e}_1$，两者之间的\term{平方点-边距离}{squared point-edge distance}定义为如下一维约束极小值：
+\[
+  d^{\mathrm{PE}}_{\mathrm{sq}}(\vp, \vect{e}_0, \vect{e}_1)
+  = \min_{\lambda} \norm{\vp - \bigl((1 - \lambda)\vect{e}_0 + \lambda \vect{e}_1\bigr)}^2
+  \quad \text{s.t.} \quad \lambda \in [0, 1],
+\]
+即点 $\vp$ 到线段 $\vect{e}_0 \vect{e}_1$ 上任意一点的最小欧氏距离平方。
+
+\begin{remark}[距离计算的优化考量]
+  \label{rem:lec21:dist_calc}
+  在评估接触障碍势能时，我们直接采用\textbf{无符号距离的平方}作为输入变量。这一设计具有多重优势：首先，它避免了开平方根运算——平方根不仅会使高阶导数表达式变得繁琐，还容易在距离极小时放大浮点舍入误差；其次，无符号距离可直接自然推广至余维几何基元对（例如二维中模拟离散粒子接触时的“点-点”对）；此外，与有符号距离不同，无符号距离在大位移与大变形下不会遭遇法向翻转或自锁（locking）问题。
+\end{remark}
+
+幸运的是，$d^{\mathrm{PE}}_{\mathrm{sq}}(\vp, \vect{e}_0, \vect{e}_1)$ 关于三个参与节点的自由度是一个分段光滑函数，具有显式的闭合解析分段表达式：
+\begin{equation}
+  \label{eq:lec21:pw_pe_dist}
+  d^{\mathrm{PE}}_{\mathrm{sq}}(\vp, \vect{e}_0, \vect{e}_1) =
+  \begin{cases}
+    \norm{\vp - \vect{e}_0}^2, & \text{若 } (\vect{e}_1 - \vect{e}_0) \cdot (\vp - \vect{e}_0) < 0, \\[0.8ex]
+    \norm{\vp - \vect{e}_1}^2, & \text{若 } (\vect{e}_1 - \vect{e}_0) \cdot (\vp - \vect{e}_0) > \norm{\vect{e}_1 - \vect{e}_0}^2, \\[1.0ex]
+    \dfrac{\det([\vp - \vect{e}_0,\, \vect{e}_1 - \vect{e}_0])^2}{\norm{\vect{e}_1 - \vect{e}_0}^2}, & \text{其他情况。}
+  \end{cases}
+\end{equation}
+也就是说，只需检验节点 $\vp$ 的正交投影是否落在线段 $\vect{e}_0 \vect{e}_1$ 的法向夹带（orthogonal span）内部，即可确定当前所处的光滑分支。在每一个光滑分支内直接对解析表达式求导，即可获得平方点-边距离函数的梯度与海森矩阵，具体实现如下：
+
+\begin{lstlisting}[language=Python,caption={点-边距离及梯度计算（略去海森矩阵，\texttt{PointEdgeDistance.py}）},label={imp:lec21:PointEdgeDistance}]
+import numpy as np
+
+import distance.PointPointDistance as PP
+import distance.PointLineDistance as PL
+
+def val(p, e0, e1):
+    e = e1 - e0
+    ratio = np.dot(e, p - e0) / np.dot(e, e)
+    if ratio < 0:    # point(p)-point(e0) expression
+        return PP.val(p, e0)
+    elif ratio > 1:  # point(p)-point(e1) expression
+        return PP.val(p, e1)
+    else:            # point(p)-line(e0e1) expression
+        return PL.val(p, e0, e1)
+
+def grad(p, e0, e1):
+    e = e1 - e0
+    ratio = np.dot(e, p - e0) / np.dot(e, e)
+    if ratio < 0:    # point(p)-point(e0) expression
+        g_PP = PP.grad(p, e0)
+        return np.reshape([g_PP[0:2], g_PP[2:4], np.array([0.0, 0.0])], (1, 6))[0]
+    elif ratio > 1:  # point(p)-point(e1) expression
+        g_PP = PP.grad(p, e1)
+        return np.reshape([g_PP[0:2], np.array([0.0, 0.0]), g_PP[2:4]], (1, 6))[0]
+    else:            # point(p)-line(e0e1) expression
+        return PL.grad(p, e0, e1)
+\end{lstlisting}
+
+不难验证，\cref{eq:lec21:pw_pe_dist} 定义的平方点-边距离函数在非退化边构型下处处 $C^1$ 连续（包括各分支切换的分界超平面处）。对于退化到端点的“点-点”分支，距离值、梯度与常数海森矩阵非常简洁：
+
+\begin{lstlisting}[language=Python,caption={点-点距离及导数计算（\texttt{PointPointDistance.py}）},label={imp:lec21:PointPointDistance}]
+import numpy as np
+
+def val(p0, p1):
+    e = p0 - p1
+    return np.dot(e, e)
+
+def grad(p0, p1):
+    e = p0 - p1
+    return np.reshape([2 * e, -2 * e], (1, 4))[0]
+
+def hess(p0, p1):
+    H = np.array([[0.0] * 4] * 4)
+    H[0, 0] = H[1, 1] = H[2, 2] = H[3, 3] = 2
+    H[0, 2] = H[1, 3] = H[2, 0] = H[3, 1] = -2
+    return H
+\end{lstlisting}
+
+对于正交投影落在边内部的“点-直线”分支，距离平方可直接由二维行列式（有向面积的两倍）平方除以边长平方算出，其一阶梯度与二阶海森矩阵则可借助符号微分工具自动生成代码：
+
+\begin{lstlisting}[language=Python,caption={点-直线距离及梯度计算（略去海森矩阵，\texttt{PointLineDistance.py}）},label={imp:lec21:PointLineDistance}]
+import numpy as np
+
+def val(p, e0, e1):
+    e = e1 - e0
+    numerator = e[1] * p[0] - e[0] * p[1] + e1[0] * e0[1] - e1[1] * e0[0]
+    return numerator * numerator / np.dot(e, e)
+
+def grad(p, e0, e1):
+    g = np.array([0.0] * 6)
+    t13 = -e1[0] + e0[0]
+    t14 = -e1[1] + e0[1]
+    t23 = 1.0 / (t13 * t13 + t14 * t14)
+    t25 = ((e0[0] * e1[1] + -(e0[1] * e1[0])) + t14 * p[0]) + -(t13 * p[1])
+    t24 = t23 * t23
+    t26 = t25 * t25
+    t27 = (e0[0] * 2.0 + -(e1[0] * 2.0)) * t24 * t26
+    t26 *= (e0[1] * 2.0 + -(e1[1] * 2.0)) * t24
+    g[0] = t14 * t23 * t25 * 2.0
+    g[1] = t13 * t23 * t25 * -2.0
+    t24 = t23 * t25
+    g[2] = -t27 - t24 * (-e1[1] + p[1]) * 2.0
+    g[3] = -t26 + t24 * (-e1[0] + p[0]) * 2.0
+    g[4] = t27 + t24 * (p[1] - e0[1]) * 2.0
+    g[5] = t26 - t24 * (p[0] - e0[0]) * 2.0
+    return g
+\end{lstlisting}
+
+\section{障碍势能及其导数}
+\label{sec:ch21-barrier-and-derivatives}
+
+实现好点-边距离模块后，我们便可遍历所有非关联的边界点-边对，组装总自接触障碍势能及其梯度与海森矩阵，用于时间步进优化中牛顿搜索方向的求解。
+
+由于此处以距离平方 $d^2$ 作为输入，我们对对数障碍能量密度函数的系数做相应重标度：
+\begin{equation}
+  \label{eq:lec21:scaled_barrier_func}
+  b(d^2, \hat{d}^2) =
+  \begin{cases}
+    \dfrac{\kappa}{8} \hat{d} \left(\dfrac{d^2}{\hat{d}^2} - 1\right) \ln \dfrac{d^2}{\hat{d}^2}, & d < \hat{d}, \\[1.2ex]
+    0, & d \ge \hat{d},
+  \end{cases}
+\end{equation}
+这里将比例系数从原来的 $\frac{\kappa}{2}$ 调整为 $\frac{\kappa}{8}$，是为了确保在接触激活边界 $d = \hat{d}$ 处关于归一化距离的二阶导数依然满足：
+\[
+  \frac{\partial^2 b}{\partial (d / \hat{d})^2}(\hat{d}^2, \hat{d}^2) = \kappa \hat{d}.
+\]
+类比线弹性力学，无量纲比值 $s = d / \hat{d}$ 可视为虚拟接触层的法向应变度量，于是单位接触面积上的能量密度函数 $b$ 在接触起始点 $s = 1$ 处关于 $s$ 的二阶导数便对应于“杨氏模量乘以接触层厚度 $\hat{d}$”。这一标度一致性使得接触刚度参数 $\kappa$ 具有清晰的杨氏模量物理量纲，便于根据固体材料刚度直接设定。
+
+根据\cref{eq:lec20:barrier_discrete} 的完全离散自接触势能公式，应用链式法则可导出自接触障碍势能 $P_b(x)$ 关于全局自由度 $x$ 的梯度与海森矩阵：
+\[
+  \begin{aligned}
+    \grad P_b(x) &= \frac{1}{2} \sum_{\hat{a}} A_{\hat{a}} \sum_{e \in \mathcal{E} - I(\vX_{\hat{a}})} \pdv{b}{d}\bigl(d(\vx_{\hat{a}}, e), \hat{d}^2\bigr) \grad_x d(\vx_{\hat{a}}, e), \\
+    \grad^2 P_b(x) &= \frac{1}{2} \sum_{\hat{a}} A_{\hat{a}} \sum_{e \in \mathcal{E} - I(\vX_{\hat{a}})} \Biggl( \ppdv{b}{d}\bigl(d(\vx_{\hat{a}}, e), \hat{d}^2\bigr) \grad_x d(\vx_{\hat{a}}, e) \grad_x d(\vx_{\hat{a}}, e)\T \\
+    &\qquad\qquad\qquad\qquad\qquad\quad + \pdv{b}{d}\bigl(d(\vx_{\hat{a}}, e), \hat{d}^2\bigr) \grad^2_x d(\vx_{\hat{a}}, e) \Biggr),
+  \end{aligned}
+\]
+其中 $A_{\hat{a}} = \frac{\norm{\vX_{\hat{a}} - \vX_{\hat{a} - 1}} + \norm{\vX_{\hat{a}} - \vX_{\hat{a} + 1}}}{2}$ 为边界节点 $\hat{a}$ 的接触面积（二维中为接触边长权重），且为排版简洁起见略去了平方点-边距离函数的上下标（即此处 $d(\vx_{\hat{a}}, e)$ 代表 $d^{\mathrm{PE}}_{\mathrm{sq}}(\vx_{\hat{a}}, e)$，对 $d$ 求导代表对平方距离标量求导）。
+
+自接触障碍势能的函数值、梯度与海森矩阵在 \texttt{BarrierEnergy.py} 中的具体实现如下：
+
+\begin{lstlisting}[language=Python,caption={自接触障碍势能值计算（\texttt{BarrierEnergy.py}）},label={imp:lec21:BarrierEnergy_value}]
+    # self-contact
+    dhat_sqr = dhat * dhat
+    for xI in bp:
+        for eI in be:
+            if xI != eI[0] and xI != eI[1]: # do not consider a point and its incident edge
+                d_sqr = PE.val(x[xI], x[eI[0]], x[eI[1]])
+                if d_sqr < dhat_sqr:
+                    s = d_sqr / dhat_sqr
+                    # since d_sqr is used, need to divide by 8 not 2 here for consistency to linear elasticity:
+                    sum += 0.5 * contact_area[xI] * dhat * kappa / 8 * (s - 1) * math.log(s)
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={自接触障碍势能梯度计算（\texttt{BarrierEnergy.py}）},label={imp:lec21:BarrierEnergy_grad}]
+    # self-contact
+    dhat_sqr = dhat * dhat
+    for xI in bp:
+        for eI in be:
+            if xI != eI[0] and xI != eI[1]: # do not consider a point and its incident edge
+                d_sqr = PE.val(x[xI], x[eI[0]], x[eI[1]])
+                if d_sqr < dhat_sqr:
+                    s = d_sqr / dhat_sqr
+                    # since d_sqr is used, need to divide by 8 not 2 here for consistency to linear elasticity:
+                    local_grad = 0.5 * contact_area[xI] * dhat * (kappa / 8 * (math.log(s) / dhat_sqr + (s - 1) / d_sqr)) * PE.grad(x[xI], x[eI[0]], x[eI[1]])
+                    g[xI] += local_grad[0:2]
+                    g[eI[0]] += local_grad[2:4]
+                    g[eI[1]] += local_grad[4:6]
+\end{lstlisting}
+
+\begin{lstlisting}[language=Python,caption={自接触障碍势能海森矩阵计算（\texttt{BarrierEnergy.py}）},label={imp:lec21:BarrierEnergy_hess}]
+    # self-contact
+    dhat_sqr = dhat * dhat
+    for xI in bp:
+        for eI in be:
+            if xI != eI[0] and xI != eI[1]: # do not consider a point and its incident edge
+                d_sqr = PE.val(x[xI], x[eI[0]], x[eI[1]])
+                if d_sqr < dhat_sqr:
+                    d_sqr_grad = PE.grad(x[xI], x[eI[0]], x[eI[1]])
+                    s = d_sqr / dhat_sqr
+                    # since d_sqr is used, need to divide by 8 not 2 here for consistency to linear elasticity:
+                    local_hess = 0.5 * contact_area[xI] * dhat * utils.make_PSD(kappa / (8 * d_sqr * d_sqr * dhat_sqr) * (d_sqr + dhat_sqr) * np.outer(d_sqr_grad, d_sqr_grad) \
+                        + (kappa / 8 * (math.log(s) / dhat_sqr + (s - 1) / d_sqr)) * PE.hess(x[xI], x[eI[0]], x[eI[1]]))
+                    index = [xI, eI[0], eI[1]]
+                    for nI in range(0, 3):
+                        for nJ in range(0, 3):
+                            for c in range(0, 2):
+                                for r in range(0, 2):
+                                    IJV[0].append(index[nI] * 2 + r)
+                                    IJV[1].append(index[nJ] * 2 + c)
+                                    IJV[2] = np.append(IJV[2], local_hess[nI * 2 + r, nJ * 2 + c])
+\end{lstlisting}
+
+\section{连续碰撞检测}
+\label{sec:ch21-ccd}
+
+至此，求解含自接触仿真中牛顿搜索方向所需的能量值、梯度与海森矩阵均已齐备。求出搜索方向 $p$ 后，我们还必须在滤波线搜索中对所有非关联边界点-边对执行连续碰撞检测（CCD），计算最大安全无穿透步长上界 \texttt{alpha}：
+
+\begin{lstlisting}[language=Python,caption={点-边对滤波线搜索（\texttt{BarrierEnergy.py}）},label={imp:lec21:BarrierEnergy_CCD}]
+    # self-contact
+    for xI in bp:
+        for eI in be:
+            if xI != eI[0] and xI != eI[1]: # do not consider a point and its incident edge
+                if CCD.bbox_overlap(x[xI], x[eI[0]], x[eI[1]], p[xI], p[eI[0]], p[eI[1]], alpha):
+                    toc = CCD.narrow_phase_CCD(x[xI], x[eI[0]], x[eI[1]], p[xI], p[eI[0]], p[eI[1]], alpha)
+                    if alpha > toc:
+                        alpha = toc
+\end{lstlisting}
+
+在调用精测阶段（narrow phase）CCD 之前，我们首先检查点与边在当前步长上界内扫掠轨迹的轴对齐包围盒（AABB）是否发生重叠，以此快速剔除绝不可能相撞的点-边对，大幅缩减需要计算碰撞时间（time of impact, TOI）的对数：
+
+\begin{lstlisting}[language=Python,caption={运动轨迹包围盒重叠检测（\texttt{CCD.py}）},label={imp:lec21:CCD_broad}]
+from copy import deepcopy
+import numpy as np
+import math
+
+import distance.PointEdgeDistance as PE
+
+# check whether the bounding box of the trajectory of the point and the edge overlap
+def bbox_overlap(p, e0, e1, dp, de0, de1, toc_upperbound):
+    max_p = np.maximum(p, p + toc_upperbound * dp) # point trajectory bbox top-right
+    min_p = np.minimum(p, p + toc_upperbound * dp) # point trajectory bbox bottom-left
+    max_e = np.maximum(np.maximum(e0, e0 + toc_upperbound * de0), np.maximum(e1, e1 + toc_upperbound * de1)) # edge trajectory bbox top-right
+    min_e = np.minimum(np.minimum(e0, e0 + toc_upperbound * de0), np.minimum(e1, e1 + toc_upperbound * de1)) # edge trajectory bbox bottom-left
+    if np.any(np.greater(min_p, max_e)) or np.any(np.greater(min_e, max_p)):
+        return False
+    else:
+        return True
+\end{lstlisting}
+
+在精测阶段中，为了求出既严格保守（绝不漏检穿透）又足够大（不会无谓卡死线搜索步长）的碰撞时间估计，我们不能再像前文\cref{ch:filter-line-search} 处理“质点-平坦地面”接触那样直接算出精确解析碰撞时间再乘一个缩减比例。原因在于：对于运动中的接触基元对（二维中的点-边对、三维中的点-三角形对与边-边对），直接求解精确碰撞时间等价于求解二次或三次多项式求根问题；当基元间距极小或几何构型接近数值退化（例如三维中两条几乎平行的边）时，多项式求根极易受浮点舍入误差干扰而漏根或给出错误结果。
+
+为此，我们实现\term{加性连续碰撞检测}{Additive CCD, ACCD}方法~\cite{li2021codimensional}：该方法完全避开多项式求根，转而沿搜索方向利用无符号距离与位移上界迭代推进接触基元对，直至两者距离逼近给定的最小安全分离间隙，从而在有限浮点精度下极其稳健地估计碰撞时间。
+
+以二维点-边对为例，ACCD 的核心洞察如下：给定当前位置 $\vp, \vect{e}_0, \vect{e}_1$ 与对应搜索方向位移 $\vect{d}_p, \vect{d}_{e0}, \vect{d}_{e1}$，假定线段上首次与点 $\vp$ 发生碰撞的物质点对应凸组合系数 $\lambda \in [0, 1]$（即位置 $(1 - \lambda)\vect{e}_0 + \lambda \vect{e}_1$），则精确碰撞时间 $\alpha_{\mathrm{TOI}}$ 满足：
+\[
+  \alpha_{\mathrm{TOI}} = \frac{\norm{\vp - \bigl((1 - \lambda)\vect{e}_0 + \lambda \vect{e}_1\bigr)}}{\norm{\vect{d}_p - \bigl((1 - \lambda)\vect{d}_{e0} + \lambda \vect{d}_{e1}\bigr)}}.
+\]
+难点在于我们事先并不知道首次碰撞点对应的参数 $\lambda$。但利用分子取极小值、分母应用三角不等式放大，我们无需知道 $\lambda$ 即可直接导出 $\alpha_{\mathrm{TOI}}$ 的一个严格正下界 $\alpha_l$：
+\[
+  \begin{aligned}
+    \alpha_{\mathrm{TOI}}
+    &\ge \frac{\min_{\lambda \in [0, 1]} \norm{\vp - \bigl((1 - \lambda)\vect{e}_0 + \lambda \vect{e}_1\bigr)}}{\norm{\vect{d}_p} + \norm{(1 - \lambda)\vect{d}_{e0} + \lambda \vect{d}_{e1}}} \\
+    &\ge \frac{d^{\mathrm{PE}}(\vp, \vect{e}_0, \vect{e}_1)}{\norm{\vect{d}_p} + \max\bigl(\norm{\vect{d}_{e0}}, \norm{\vect{d}_{e1}}\bigr)}
+    = \alpha_l.
+  \end{aligned}
+\]
+只要取步长不超过该下界 $\alpha_l$，就绝对保证该点-边对不会发生穿透！当然，单步算出的 $\alpha_l$ 虽然计算极简且绝对安全，但往往远小于真实的 $\alpha_{\mathrm{TOI}}$。因此，ACCD 在局部拷贝的节点位置上反复计算安全的子步长 $\alpha_l$（乘上保留间隙比例 $1 - \eta$）并将参与节点沿搜索方向前推，将各步的 $\alpha_l$ 不断累加，从而单调递增地逼近真实碰撞时间，直到点-边对的当前距离小于最小安全分离阈值（例如初始距离的 $\eta = 0.1$ 倍）或累加步长已超过当前全局上界时终止。具体代码实现如下——注意在开头我们先减去了三个节点搜索方向的平均平移分量，从而减小相对位移模长 \texttt{maxDispMag}，显著加速迭代收敛：
+
+\begin{lstlisting}[language=Python,caption={加性连续碰撞检测（ACCD）实现（\texttt{CCD.py}）},label={imp:lec21:CCD}]
+# compute the first "time" of contact, or toc,
+# return the computed toc only if it is smaller than the previously computed toc_upperbound
+def narrow_phase_CCD(_p, _e0, _e1, _dp, _de0, _de1, toc_upperbound):
+    p = deepcopy(_p)
+    e0 = deepcopy(_e0)
+    e1 = deepcopy(_e1)
+    dp = deepcopy(_dp)
+    de0 = deepcopy(_de0)
+    de1 = deepcopy(_de1)
+
+    # use relative displacement for faster convergence
+    mov = (dp + de0 + de1) / 3
+    de0 -= mov
+    de1 -= mov
+    dp -= mov
+    maxDispMag = np.linalg.norm(dp) + math.sqrt(max(np.dot(de0, de0), np.dot(de1, de1)))
+    if maxDispMag == 0:
+        return toc_upperbound
+
+    eta = 0.1 # calculate the toc that first brings the distance to 0.1x the current distance
+    dist2_cur = PE.val(p, e0, e1)
+    dist_cur = math.sqrt(dist2_cur)
+    gap = eta * dist_cur
+    # iteratively move the point and edge towards each other and
+    # grow the toc estimate without numerical errors
+    toc = 0
+    while True:
+        tocLowerBound = (1 - eta) * dist_cur / maxDispMag
+
+        p += tocLowerBound * dp
+        e0 += tocLowerBound * de0
+        e1 += tocLowerBound * de1
+        dist2_cur = PE.val(p, e0, e1)
+        dist_cur = math.sqrt(dist2_cur)
+        if toc != 0 and dist_cur < gap:
+            break
+
+        toc += tocLowerBound
+        if toc > toc_upperbound:
+            return toc_upperbound
+
+    return toc
+\end{lstlisting}
+
+完整的二维无摩擦自接触仿真结果展示在\cref{fig:lec21:compress_2_squares} 中。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch21/compress_2_squares.tikz}}
+  \caption[顶板挤压两个无摩擦自接触弹性正方形的仿真结果]{\textbf{顶板挤压两个无摩擦自接触弹性正方形的仿真结果。}两个正方形落到地面后被持续下压的顶板剧烈压缩；地面摩擦系数设为 $0.4$，而两个正方形表面之间无摩擦，因此上方正方形沿下方正方形侧面顺畅滑落至地面左侧，几乎未推动下方正方形发生明显水平位移，且全程无任何穿透或单元翻转。}
+  \label{fig:lec21:compress_2_squares}
+\end{figure}
+
+\section{小结}
+\label{sec:ch21-summary}
+
+通过将接触障碍势能离散到网格边界上所有非关联的“边界点-边界边”对上，本章成功实现了具有严格无自交保证的二维有限元无摩擦自接触仿真。
+
+在计算自接触障碍势能时，我们选用无符号平方点-边距离作为基本几何度量以规避开方带来的数值与求导难题。平方点-边距离是一个具有闭合解析表达式的分段光滑函数，依点与线段的相对投影位置由点-点距离与点-直线距离分支拼接而成，且在整个定义域上保持 $C^1$ 连续；各分支的一阶梯度与二阶海森矩阵均可借助符号微分工具便捷导出。
+
+在滤波线搜索环节，为了克服直接多项式求根计算碰撞时间（TOI）在极近距离与退化构型下易受浮点误差影响的问题，我们实现了加性连续碰撞检测（ACCD）算法来获得既严格保守又足够大的碰撞时间下界估计。ACCD 通过沿搜索方向逐步推进节点拷贝并累加距离除以上界速率的安全步长下界，完全依赖距离求值即可稳健收敛；在进入 ACCD 精测之前，我们还通过运动扫掠轨迹的轴对齐包围盒重叠检测快速筛除了大量不相交的点-边对。
+
+在后续三维章节中我们将看到，面对大规模复杂三维网格场景，二重循环遍历所有边界基元对将不再可行，届时还需进一步引入空间哈希（spatial hashing）或包围体层次结构（BVH）等高效空间索引加速结构，才能将碰撞与邻域空间搜索开销降至实用水平。
+
+在下一章（\cref{ch:2d-frictional-self-contact}）中，我们将在本章代码基础上进一步加入离散表面间的摩擦力，完整实现二维摩擦自接触仿真。

@@ -1,0 +1,49 @@
+\begin{tikzpicture}[
+  x=1.0cm,
+  y=1.0cm,
+]
+  \definecolor{edgeyellow}{RGB}{250,165,0}
+  \definecolor{edgegreen}{RGB}{125,225,115}
+  \definecolor{vtxblue}{RGB}{5,152,250}
+
+  % Radius d_hat = 1.05, vertex V = (0, 0)
+  % Edge 1: horizontal (-3.8, 0) -- (0, 0)
+  % Edge 2: angled at -60 deg from (0, 0) to (1.9, -3.2909)
+  \def\R{1.05}
+
+  % Edge 1 support band (yellow)
+  \fill[edgeyellow] (-3.8,-\R) rectangle (0,\R);
+
+  % Edge 2 support band (green, semi-transparent so yellow-green overlap is visible)
+  \begin{scope}[rotate=-60]
+    \fill[edgegreen, fill opacity=0.72] (0,-\R) rectangle (3.8,\R);
+  \end{scope}
+
+  % Vertex support disk (blue)
+  \fill[vtxblue] (0,0) circle[radius=\R];
+
+  % The two polyline edges and shared vertex
+  \draw[black, line width=2.3pt, line cap=round] (-3.8,0) -- (0,0) -- ({3.8*cos(-60)},{3.8*sin(-60)});
+  \fill[black] (0,0) circle[radius=3.5pt];
+
+  % Dashed zoom box on concave bottom-left overlap: x in [-0.72, 0.08], y in [-1.22, -0.58]
+  \draw[black, dashed, line width=0.95pt] (-0.72,-1.22) rectangle (0.08,-0.58);
+
+  % Zoom inset at bottom-left: x in [-3.80, -0.35], y in [-4.55, -1.85] (scale 4.2x)
+  \begin{scope}
+    \clip (-3.80,-4.55) rectangle (-0.35,-1.85);
+    % Map point (-0.32, -0.90) -> center (-2.075, -3.20) with scale 4.25
+    \begin{scope}[shift={(-2.075,-3.20)}, scale=4.25, shift={(0.32,0.90)}]
+      \fill[edgeyellow] (-3.8,-\R) rectangle (0,\R);
+      \begin{scope}[rotate=-60]
+        \fill[edgegreen, fill opacity=0.72] (0,-\R) rectangle (3.8,\R);
+      \end{scope}
+      \fill[vtxblue] (0,0) circle[radius=\R];
+    \end{scope}
+  \end{scope}
+  \draw[black, dashed, line width=1.05pt] (-3.80,-4.55) rectangle (-0.35,-1.85);
+
+  % Arrow from small box to zoomed inset
+  \draw[black, line width=1.05pt, -{Stealth[length=6pt, width=4.8pt]}]
+    (-0.68,-1.24) -- (-1.35,-1.82);
+\end{tikzpicture}
