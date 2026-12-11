@@ -1,0 +1,127 @@
+\chapter{边界处理}
+\label{ch:mpm-boundary-treatments}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://changyu.io/}{Chang Yu}（加州大学洛杉矶分校）}}
+
+\medskip
+
+在 MPM 的网格更新阶段，我们对网格节点施加外力并求解节点加速度与更新后的速度。为了刻画被仿真物体与外部物理环境之间的交互，需要在这一阶段施加\textbf{边界条件}（boundary conditions）。
+
+本章系统阐述 MPM 中的两类边界处理方法：
+\begin{itemize}
+  \item \textbf{网格上的边界条件}（\cref{sec:ch29-grid-bc}）：说明如何直接在背景网格节点上施加速度约束与外力，以处理\textbf{狄利克雷}（Dirichlet）与\textbf{诺伊曼}（Neumann）边界条件；
+  \item \textbf{物质粒子上的摩擦接触}（\cref{sec:ch29-contact-on-particles}）：探讨更精细的\textbf{接触与摩擦}建模方法——在\textbf{物质粒子}层面上定义接触几何与势能，再耦合至网格自由度求解，从而实现与复杂几何边界之间更加灵活且高精度的交互。
+\end{itemize}
+这些边界处理技术对于复现符合物理规律（如库仑摩擦定律）的黏附（sticking）、滑移（sliding）与分离（separation）等真实接触现象至关重要。
+
+\section{网格上的边界条件}
+\label{sec:ch29-grid-bc}
+
+在物质点法中，边界条件通常直接施加在欧拉背景网格上。其根本原因在于：弱形式离散化后的动量守恒控制方程是建立在背景网格节点之上的，网格节点才是整个系统真正满足牛顿第二定律的求解自由度（DOFs）。因此，无论是固定壁面、运动边界还是碰撞接触力等外部约束，都应当在 P2G 传递完成之后、G2P 传递开始之前直接作用于背景网格节点。
+
+沿用前文记号，我们将网格节点 $\vx_i$ 在完成内力与外力积分后的节点速度记作 $\hat{\vv}_i^{n+1}$。根据边界条件的具体类型，我们对落入边界区域的网格节点分别施加相应的速度投影操作。
+
+\subsection{边界条件类型}
+\label{subsec:ch29-bc-types}
+
+设边界网格节点 $\vx_i$ 处的边界面单位外法向量为 $\vn$，常见的三类网格边界条件如下：
+\begin{itemize}
+  \item \term{黏附边界}{sticky boundary}：节点各方向速度均被完全置零（无滑移、无分离）：
+    \[
+      \hat{\vv}_i^{n+1} \leftarrow \vzero.
+    \]
+  \item \term{滑移边界}{slip boundary}：仅消去法向速度分量，完整保留切向自由滑移运动：
+    \[
+      \hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} - \vn\bigl(\vn\T \hat{\vv}_i^{n+1}\bigr).
+    \]
+  \item \term{分离边界}{separate boundary}（又称\textbf{单向壁面}，one-way wall）：仅阻挡指向壁面内部的法向侵入运动（$\vn\T \hat{\vv}_i^{n+1} < 0$），而允许离开壁面的外向分离运动（$\vn\T \hat{\vv}_i^{n+1} > 0$）：
+    \[
+      \hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} - \vn \min\bigl(\vn\T \hat{\vv}_i^{n+1},\, 0\bigr).
+    \]
+\end{itemize}
+上述投影运算均为纯\textbf{局部}操作，可在各个边界网格节点上彼此独立、高度并行地执行。
+
+\subsection{外力}
+\label{subsec:ch29-external-forces}
+
+\textbf{重力}等体积外力可在 P2G 传递与动量归一化之后直接以速度增量的形式叠加在有效网格节点上：
+\[
+  \hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} + \dt\, \vg,
+\]
+其中 $\vg$ 为重力加速度向量。
+
+\subsection{运动碰撞体}
+\label{subsec:ch29-moving-colliders}
+
+对于场景中发生刚体运动或给定形变的外部碰撞障碍物，通常借助\textbf{有符号距离函数}（SDF，参见\cref{sec:ch07-signed-distances}）来检测网格节点 $\vx_i$ 是否落入障碍物内部（即 $\phi(\vx_i) < 0$）。一旦检测到接触或侵入，即可由 SDF 的空间梯度求出接触面外法向 $\vn$，结合障碍物在该点处的运动速度算出相对速度 $\Delta \vv$，进而对网格节点速度实施碰撞修正。
+
+\subsection{库仑摩擦}
+\label{subsec:ch29-coulomb-friction}
+
+为了在隐式嵌入网格的碰撞体（如球体、胶囊体等）表面施加摩擦效应，可在接触法向投影的基础上引入切向速度阻尼修正。
+
+设接触面外法向为 $\vn$，碰撞体相对于当前网格节点的速度差为 $\Delta \vv = \vv_{\mathrm{SDF}} - \hat{\vv}_i^{n+1}$（对于静止碰撞体有 $\vv_{\mathrm{SDF}} = \vzero$，即 $\Delta \vv = -\hat{\vv}_i^{n+1}$）。定义相对速度的法向分量：
+\[
+  \dot{v}_n = \vn\T \Delta \vv.
+\]
+当节点向碰撞体内部运动时，修正后的网格节点速度可写为线性插值投影形式\footnote{此处参数 $\mu \in [0, 1]$ 作为归一化摩擦混合系数使用（对应\cref{sec:ch31-sphere-sdf} 代码中的 \texttt{sdf\_friction}）：当 $\mu = 0$ 时，$\hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} + (\vn\T \Delta \vv)\vn$，恰好消去相对法向速度而完全保留相对切向滑移；当 $\mu = 1$ 时，$\hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} + \Delta \vv = \vv_{\mathrm{SDF}}$，网格节点完全黏附于碰撞体表面。若要严格遵循各向同性库仑摩擦锥截断，也可将切向冲量大小限制在 $\mu_{\mathrm{C}} \max(\dot{v}_n, 0)$ 以内（参见文献~\cite{jiang2016material}）。}：
+\[
+  \hat{\vv}_i^{n+1} \leftarrow \hat{\vv}_i^{n+1} + \mu \Delta \vv + (1 - \mu) \dot{v}_n \vn,
+\]
+其中 $\mu \in [0, 1]$ 为\textbf{摩擦系数}。该修正算子在完全无摩擦\textbf{分离/滑移}（$\mu = 0$）与完全\textbf{黏附}（$\mu = 1$）之间实现了平滑过渡。
+
+\section{物质粒子上的摩擦接触}
+\label{sec:ch29-contact-on-particles}
+
+上一节讨论了直接在欧拉背景网格节点上施加边界条件的方法。尽管由于网格节点是满足牛顿第二定律的真实系统自由度，这种做法在算法结构上十分自然，但它也存在两项固有的精度缺陷：
+\begin{itemize}
+  \item \textbf{法向估计误差}（Normal Estimation Error）：在较粗糙的背景网格上，仅在离散网格节点处采样几何很难准确估计复杂边界面或自由表面的法向量，可能导致接触反弹或滑移方向偏离真实物理法向；
+  \item \textbf{接触间隙}（Contact Gap，即 $\Delta x$ 间隙）：由于粒子通过具有一定支集宽度的 B 样条核函数与周围网格节点耦合，只要粒子的邻近网格节点落入距离碰撞表面约一个网格间距（$\Delta x$）的范围内，网格级碰撞处理就会提前触发，从而在粒子表面与真实障碍物之间留下肉眼可见的非物理悬空间隙。
+\end{itemize}
+
+既然物质点法直接将连续固体离散为物质粒子集合，更符合几何直觉且精度更高的思路是直接在\textbf{物质粒子层面}检测几何接触并计算摩擦。然而，如果只是简单地在粒子上算出碰撞排斥力与摩擦力，再直接通过 P2G 传递累加到网格节点上，在物理上却是不自洽的：这种朴素做法绕过了在真实网格自由度上耦合求解牛顿第二定律与接触约束的过程，往往会产生非物理振荡，尤其无法精确满足\textbf{静摩擦}（static friction）锁定约束。
+
+更为严密稳健的策略是：利用定义在物质粒子上的高精度碰撞距离与接触势能函数，将摩擦接触问题显式地表述为以\textbf{网格节点速度为优化变量}的约束/障碍优化问题。这引导我们采用如下\term{两阶段时间分裂优化格式}{two-stage time-splitting optimization scheme}。
+
+\subsection{两阶段时间分裂优化格式}
+\label{subsec:ch29-two-stage-scheme}
+
+\paragraph{阶段一：自由运动速度预测。}
+在第一阶段中，我们暂时忽略所有接触与摩擦约束，直接计算无接触力作用下的中间“自由运动”网格节点速度 $\vv_i^*$。这一预测速度可以通过\cref{sec:ch27-euler-lag-transfers}介绍的标准显式辛欧拉（或无接触隐式）时间积分步便捷求得。
+
+\paragraph{阶段二：基于优化的摩擦接触修正。}
+在第二阶段中，我们围绕自由运动预测速度 $\vv^*$ 建立带接触与摩擦约束的线性化离散动量平衡方程（记时间步长为 $h$）：
+\[
+  \mM\bigl(\vv_i^{n+1} - \vv_i^*\bigr) = h\, \mJ\T(\vx_p^n)\, \vect{\gamma}(\vv_i^{n+1}).
+\]
+式中的各个矩阵与向量含义如下：
+\begin{itemize}
+  \item $\mM$ 为背景网格的（集中）质量矩阵；
+  \item $\mJ$ 为定义在物质粒子层面的\term{接触雅可比矩阵}{contact Jacobian}，负责将背景网格节点速度映射为接触粒子处的局部接触速度。具体而言，设网格有效速度自由度总维数为 $n_v$，每一颗发生接触的粒子 $j$ 贡献一个局部雅可比矩阵（以三维空间为例）：
+    \[
+      \mJ_j = \pdv{\vv_{c,j}}{\vv_i} \in \R^{3 \times n_v}.
+    \]
+    将全部 $n_c$ 颗接触粒子的局部雅可比矩阵按行堆叠起来，即构成全局接触雅可比矩阵 $\mJ \in \R^{3 n_c \times n_v}$，它将所有网格节点速度堆叠向量 $\vv_i$ 统一映射为所有粒子接触点处的速度向量 $\vv_c$：
+    \[
+      \vv_c = \mJ \vv_i.
+    \]
+    从物理与几何直觉上看，$\mJ$ 可以理解为在当前粒子构型 $\vx_p^n$ 处线性化的特殊 G2P（网格到粒子）传递兼局部接触标架旋转算子，直接编码了背景网格节点速度的微小扰动如何影响各接触粒子在接触点法向与切向上的速度分量；
+  \item $\vect{\gamma}(\vv_i^{n+1})$ 表示受库仑摩擦锥约束支配的接触力向量（包含法向排斥力与切向摩擦力分量）。
+\end{itemize}
+
+借鉴本书第一、二部分建立的增量势接触（IPC）思想，上述受约束动量平衡系统可以等价地重述为一个以网格节点速度 $\vv_i$ 为决策变量的\textbf{无约束优化问题}：
+\[
+  \min_{\vv_i}\, \ell(\vv_i) = \frac{1}{2}\norm{\vv_i - \vv_i^*}_{\mM}^2 + \ell_c\bigl(\vv_c(\vv_i)\bigr).
+\]
+其中粒子级接触势能项 $\ell_c$ 可以直接选用前文详述的对数距离障碍势能（\cref{sec:ch07-distance-barrier-formulation}，用当前步末线性化预测粒子位置 $\vx_p^n + h \vv_{c,p}$ 评估距离障碍）以及滞后法向力的光滑半隐式摩擦势能（\cref{sec:ch09-semi-implicit}）。
+
+\section{小结}
+\label{sec:ch29-summary}
+
+本章探讨了保证 MPM 仿真精确性与稳定性的两类核心边界处理策略：
+\begin{itemize}
+  \item \textbf{网格级边界条件}：由于欧拉背景网格节点是满足牛顿第二定律的真实系统自由度，最直接的边界处理方式是在网格更新阶段对边界节点施加黏附、滑移或单向分离等速度投影，并结合有符号距离函数（SDF）处理运动碰撞体与库仑摩擦。
+  \item \textbf{粒子级摩擦接触优化}：针对纯网格碰撞处理在粗网格下法向估计不准以及存在 $\Delta x$ 离散间隙等固有局限，我们引入了基于两阶段时间分裂的粒子级摩擦接触模型——先计算无接触自由运动网格速度，再通过接触雅可比算子将粒子级障碍与摩擦势能拉回网格速度空间极小化，从而在保持物理动量一致性与静摩擦锁定的同时消除了网格离散间隙。
+\end{itemize}
+
+在接下来的两章案例研究中，我们将把前几章介绍的全部理论模块付诸代码实践，从零构建完整可运行的 MPM 仿真器：首先在\cref{ch:case-study-colliding-elastic-blocks}中通过一个快速入门案例——\textbf{二维弹性块碰撞}——展示基于 PIC 传递的最简超弹性固体 MPM 管线；随后在\cref{ch:case-study-plastic-material-models}中仅需少量增量代码，便进一步引入 APIC 传递格式、Drucker-Prager 沙土塑性、基于 SDF 的摩擦球体碰撞体以及率相关黏塑性模型，实现更为丰富的\textbf{二维沙体与黏塑性柱体仿真}。

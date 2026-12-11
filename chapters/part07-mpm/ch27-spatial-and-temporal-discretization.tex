@@ -1,0 +1,331 @@
+\chapter{空间与时间离散}
+\label{ch:mpm-spatial-and-temporal-discretization}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://changyu.io/}{Chang Yu}（加州大学洛杉矶分校）}}
+
+\medskip
+
+在开篇\cref{ch:discrete-space-and-time}中，我们曾介绍过固体对象的多种几何表示方法。彼时我们并未从经典的连续介质偏微分方程出发，而是直接将弹性仿真表述为离散代数问题，且前文的讨论主要集中于依赖网格结构的纯拉格朗日（Lagrangian）方法。
+
+本章将正式引入\term{物质点法}{Material Point Method, MPM}——一种特别适合模拟极端大形变与拓扑变化的拉格朗日-欧拉混合数值格式。与有限元方法（FEM，\cref{ch:linear-finite-elements}）等纯拉格朗日方法依靠精心构造的网格\textbf{单元}（elements）来追踪材料形变不同，MPM 直接将连续材料离散为一组\textbf{物质粒子}（material particles，见\cref{sec:ch27-material-particles}）。每个粒子各自存储质量、动量、形变梯度与应力等核心物理状态；随后，MPM 借助一张临时的规则笛卡尔\term{背景网格}{background grid}来求解动量守恒方程，并在粒子与网格节点之间进行双向信息传递（\cref{sec:ch27-euler-lag-transfers}）。
+
+具体而言，在每一个时间步中，算法首先将物质粒子所携带的物理信息传递至欧拉背景网格上，以便在规则网格上高效求解控制方程；随后将更新后的网格速度解传递回粒子，进而更新粒子的位置与形变梯度等状态变量（\cref{sec:ch27-particle-state-update}）。完成该步传递后，背景网格即被重置（丢弃形变），仅保留物质粒子作为材料历史状态的唯一载体。这一拉格朗日-欧拉混合策略天然支持剧烈大形变与复杂多体接触场景，从根本上克服了传统基于网格的纯拉格朗日方法所固有的网格畸变与单元缠结难题。
+
+\section{物质粒子}
+\label{sec:ch27-material-particles}
+
+在物质点法（MPM）中，我们将连续固体离散为有限个\term{物质点}{material points}（亦称\term{物质粒子}{material particles}或简称粒子），由它们在整个仿真过程中完整承载材料的状态演化。这些物质点作为物理量的拉格朗日载体，在时间步 $t^n$ 存储如下属性：
+\begin{itemize}
+  \item $\vx_p^n$：粒子 $p$ 在 $t^n$ 时刻的空间位置；
+  \item $\vv_p^n$：粒子 $p$ 的速度；
+  \item $V_p^n$：粒子 $p$ 的当前体积；
+  \item $m_p$：粒子 $p$ 的质量（随时间保持恒定）；
+  \item $\mF_p^n$：粒子 $p$ 处的形变梯度。
+\end{itemize}
+我们统一约定：所有与物质粒子相关的物理量均以下标 $p$ 标记。
+
+\begin{remark}[与有限元方法（FEM）的对比]
+  \label{rm:lec26:comp_to_FEM}
+  在传统有限元方法中，可变形固体通过定义在固定拓扑网格上的分片线性位移场来表示；应变与应力等物理量均由位移场的空间梯度导出，因而强依赖于网格单元的节点连接关系（参见\cref{sec:ch19-linear-disp-field}）。
+
+  相比之下，MPM 无需借助固定网格来存储状态或定义形变，而是由每个物质粒子各自独立地追踪并演化其自身的形变梯度 $\mF_p^n$。
+\end{remark}
+
+\subsection{物质粒子采样}
+\label{subsec:ch27-sampling-particles}
+
+在初始化 MPM 仿真时，需要将连续固体区域采样为有限数目的粒子。初始采样的分布质量对数值稳定性与仿真精度有着显著影响：
+\begin{itemize}
+  \item \term{均匀网格采样}{uniform grid sampling}：在笛卡尔规则网格上按固定间距布置粒子。该方法实现简单、计算高效，但容易在仿真中引入与坐标轴对齐的网格伪影（aliasing artifacts），从而削弱视觉真实感与数值稳健性。
+  \item \term{随机采样}{random sampling}：直接在空间中独立随机撒点会导致粒子局部聚集与稀疏空洞，造成初始密度剧烈起伏，进而严重降低插值精度与数值稳定性。
+  \item \term{泊松圆盘采样}{Poisson-disk sampling}：实际应用中通常采用泊松圆盘采样。该方法严格保证任意两颗粒子之间满足最小间距约束，从而生成空间分布更加均匀的粒子集合（见\cref{fig:lec26:random_vs_poisson_disk}），能够显著提升插值精度、抑制数值伪影，并带来更加平稳可靠的接触响应。
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.82\textwidth}{!}{\input{figures/ch27/random_vs_poisson_disk.tikz}}
+  \caption[随机采样与泊松圆盘采样对比]{\textbf{随机采样与泊松圆盘采样对比。}在采样点总数相同的单位正方形内对比均匀随机采样与泊松圆盘采样：泊松圆盘采样能够产生间距更加均匀的粒子分布。}
+  \label{fig:lec26:random_vs_poisson_disk}
+\end{figure}
+
+\subsection{粒子体积估计}
+\label{subsec:ch27-estimating-volume}
+
+由于我们在每个粒子上追踪了形变梯度 $\mF_p^n$，可根据其行列式直接近似计算粒子体积随形变的变化：
+\[
+  V_p^n \approx J_p^n V_p^0 = \det(\mF_p^n)\, V_p^0.
+\]
+其中 $V_p^0$ 为粒子 $p$ 的初始静止体积，通常由单个背景网格单元体积与每单元平均粒子数之比估算：
+\[
+  V_p^0 = \frac{V_{\text{grid\_cell}}}{N_{\text{particles\_per\_cell}}},
+\]
+而粒子质量 $m_p$ 则由固体在静止构型下的质量密度 $\rho_0$ 乘以初始体积给出：
+\[
+  m_p = \rho_0 V_p^0.
+\]
+
+\section{插值函数}
+\label{sec:ch27-interpolating-functions}
+
+在物质点法（MPM）的每个时间步中，粒子首先将自身的质量与动量传递至背景网格，随后又从背景网格取回更新后的速度以执行平流推进。这两个方向的传递过程均依赖\term{插值函数}{interpolating functions}（亦称核函数或形函数）来刻画每颗粒子与其邻近网格节点之间的耦合权重。
+
+记与网格节点 $\vect{i}$ 关联的插值函数为 $N_{\vect{i}}(\vx)$，其中 $\vect{i}$ 为多维网格索引——在二维空间中为 $(i, j)$，在三维空间中为 $(i, j, k)$——而 $\vx$ 为任意空间位置坐标。当在粒子位置 $\vx_p$ 处求值时，我们采用如下简写记号：
+\[
+  w_{\vect{i}p} = N_{\vect{i}}(\vx_p).
+\]
+该权重决定了粒子 $p$ 对网格节点 $\vect{i}$ 的影响强度：粒子距离网格节点越近，权重 $w_{\vect{i}p}$ 越大。
+
+\begin{example}[线性插值]
+  \label{exp:lec26:linear}
+  在一维空间中，最简单的插值函数是\term{线性（帐篷）函数}{linear (tent) function}：
+  \[
+    N(x) =
+    \begin{cases}
+      1 - \abs{x}, & 0 \le \abs{x} < 1, \\
+      0, & \text{其他情况}.
+    \end{cases}
+  \]
+  在背景网格上应用该函数时，需要以\term{网格间距}{grid spacing} $h$（即沿单一坐标轴相邻网格节点之间的距离）对空间坐标作无量纲缩放：
+  \[
+    N\left( \frac{x_p - x_i}{h} \right).
+  \]
+  在高维空间（二维或三维）中，通过一维基函数的\term{张量积}{tensor product}构造多维插值函数（以三维为例）：
+  \[
+    N_{\vect{i}}(\vx_p) = N\left(\frac{x_p - x_i}{h}\right) N\left(\frac{y_p - y_j}{h}\right) N\left(\frac{z_p - z_k}{h}\right).
+  \]
+
+  线性插值计算高效、易于实现，在流体仿真的 FLIP 方法~\cite{brackbill1988flip,bridson2015fluid}中得到了广泛应用。然而，当将其直接用于固体 MPM 仿真时，会面临以下几个严重问题：
+  \begin{enumerate}
+    \item 其导数 $\grad N(x)$ \textbf{不连续}，在粒子跨越单元边界时会导致内力计算发生跳变并产生剧烈噪声；
+    \item 当粒子靠近网格单元边界时，权重 $w_{\vect{i}p}$ 趋于极小值，而梯度 $\grad w_{\vect{i}p}$ 却保持有限大常数，从而引发著名的\term{跨网格不稳定性}{cell-crossing instability}；
+    \item 紧支集过窄，相邻粒子之间容易因缺乏足够多的共享网格节点而发生非物理的\term{数值断裂}{numerical fracture}。
+  \end{enumerate}
+  鉴于上述缺陷，在固体 MPM 仿真中通常避免使用线性插值。
+\end{example}
+
+\begin{example}[二次 B 样条插值]
+  \label{exp:lec26:quad}
+  更理想的选择是具备 $C^1$ 连续性（即梯度处处连续）且支集更宽的\term{二次 B 样条}{quadratic B-spline}插值函数：
+  \[
+    N(x) =
+    \begin{cases}
+      \dfrac{3}{4} - x^2, & \abs{x} < \dfrac{1}{2}, \\[1.0ex]
+      \dfrac{1}{2} \left( \dfrac{3}{2} - \abs{x} \right)^2, & \dfrac{1}{2} \le \abs{x} < \dfrac{3}{2}, \\[1.0ex]
+      0, & \text{其他情况}.
+    \end{cases}
+  \]
+  二次 B 样条在每个坐标方向上的支集宽度为 $3h$，能够在粒子与网格之间提供光滑而稳定的力学交互；同时相比更高阶的 B 样条，其计算效率更高、访存开销也更小。
+\end{example}
+
+\begin{example}[三次 B 样条插值]
+  \label{exp:lec26:cubic}
+  若追求更高的光滑度与更宽广的支集，可以采用\term{三次 B 样条}{cubic B-spline}插值函数：
+  \[
+    N(x) =
+    \begin{cases}
+      \dfrac{1}{2} \abs{x}^3 - \abs{x}^2 + \dfrac{2}{3}, & 0 \le \abs{x} < 1, \\[1.0ex]
+      \dfrac{1}{6}\bigl(2 - \abs{x}\bigr)^3, & 1 \le \abs{x} < 2, \\[0.8ex]
+      0, & \text{其他情况}.
+    \end{cases}
+  \]
+  三次 B 样条的支集覆盖 $[-2h, 2h]$（宽度为 $4h$），对数值断裂与跨网格不稳定性具有更强的抵抗力。然而，更宽的支集也意味着每颗粒子需要与更多邻近网格节点发生交互（三维中每颗粒子需访问 $4^3 = 64$ 个节点，而二次 B 样条仅需 $3^3 = 27$ 个），从而显著增加了质量、动量与内力传递阶段的\textbf{计算与访存开销}。在实际工程中选用插值核时，需要在光滑稳定性与计算效率之间加以权衡。
+\end{example}
+
+\subsection{插值函数的梯度}
+\label{subsec:ch27-gradient-of-interpolating-function}
+
+在计算网格节点内力时，我们需要用到插值函数关于粒子空间坐标的梯度。对于由张量积定义的高维插值函数，可根据链式法则直接写出其梯度表达式：
+\[
+  \grad N_{\vect{i}}(\vx_p) =
+  \begin{pmatrix}
+    \dfrac{1}{h} N'\!\left(\dfrac{x_p - x_i}{h}\right) N\!\left(\dfrac{y_p - y_j}{h}\right) N\!\left(\dfrac{z_p - z_k}{h}\right) \\[1.4ex]
+    N\!\left(\dfrac{x_p - x_i}{h}\right) \dfrac{1}{h} N'\!\left(\dfrac{y_p - y_j}{h}\right) N\!\left(\dfrac{z_p - z_k}{h}\right) \\[1.4ex]
+    N\!\left(\dfrac{x_p - x_i}{h}\right) N\!\left(\dfrac{y_p - y_j}{h}\right) \dfrac{1}{h} N'\!\left(\dfrac{z_p - z_k}{h}\right)
+  \end{pmatrix}.
+\]
+其中 $N'(x)$ 表示一维基函数 $N(x)$ 的一阶导数。
+
+\section{粒子-网格传递}
+\label{sec:ch27-euler-lag-transfers}
+
+在 MPM 中，材料物理状态存储在\textbf{拉格朗日粒子}上，而动量守恒等控制方程（\cref{ch:strong-and-weak-forms}）则在临时的\textbf{欧拉网格}上离散求解。因此，每一个时间步都必须在粒子与网格节点之间来回传递信息。
+
+本节具体介绍如何将\textbf{质量}、\textbf{动量}与\textbf{内力（应力）}从粒子传递到网格（\term{粒子到网格}{Particle-to-Grid, P2G}），以及如何将更新后的速度从网格传递回粒子（\term{网格到粒子}{Grid-to-Particle, G2P}）。
+
+\subsection{粒子到网格（P2G）传递}
+\label{subsec:ch27-p2g}
+
+\paragraph{质量传递。}
+设 $m_p$ 为粒子 $p$ 的质量，$w_{\vect{i}p} = N_{\vect{i}}(\vx_p)$ 为网格节点 $\vect{i}$ 与粒子 $p$ 之间的插值权重（\cref{sec:ch27-interpolating-functions}）。通过对邻近粒子质量做加权求和，即可将质量分配至网格节点 $\vect{i}$：
+\[
+  m_{\vect{i}} = \sum_p w_{\vect{i}p}\, m_p.
+\]
+
+\paragraph{动量传递。}
+同理，利用粒子速度 $\vv_p$ 加权累加可得网格节点的动量：
+\[
+  (m \vv)_{\vect{i}} = \sum_p w_{\vect{i}p}\, m_p \vv_p.
+\]
+由此通过动量除以节点质量，便得到每个有效网格节点的\textbf{节点速度}：
+\[
+  \vv_{\vect{i}} = \frac{(m \vv)_{\vect{i}}}{m_{\vect{i}}}.
+\]
+
+\paragraph{内力（应力）传递。}
+在 MPM 中，力在背景网格节点上求值，并在此处应用牛顿第二定律（\cref{sec:newtons-second-law}）。对于超弹性材料，网格节点上的弹性内力既可以从动量方程的弱形式（\cref{sec:ch16-weak-form}）导出，也可以直接通过对系统总应变能（\cref{ch:strain-energy}）求负梯度导出；当材料具有良定义的应变能密度函数时，能量求导视角往往更为直观简洁。
+
+假设每颗粒子 $p$ 具有以形变梯度为自变量的超弹性应变能密度函数 $\Psi_p(\mF_p)$，则系统的总弹性势能离散近似为：
+\[
+  \mathcal{E} = \sum_p V_p^0\, \Psi_p(\mF_p),
+\]
+其中 $V_p^0$ 为粒子 $p$ 的静止体积。作用在网格节点 $\vect{i}$ 上的弹性内力即为总势能关于该网格节点位置 $\vx_{\vect{i}}$ 的负梯度：
+\[
+  \vf_{\vect{i}}(\vx) = -\pdv{\mathcal{E}}{\vx_{\vect{i}}} = -\sum_p V_p^0\, \pdv{\Psi_p}{\mF}\bigl(\mF_p(\vx)\bigr)\, \mF_p\T \grad w_{\vect{i}p}.
+\]
+若采用辛欧拉（Symplectic Euler）等显式时间积分格式，内力直接在当前第 $n$ 时间步的已知构型上显式求值：
+\[
+  \vf_{\vect{i}}^n = -\sum_p V_p^0\, \pdv{\Psi_p}{\mF}\bigl(\mF_p^n\bigr)\, (\mF_p^n)\T \grad w_{\vect{i}p}^n.
+\]
+该表达式清晰地刻画了邻近粒子的弹性应力（其中 $\pdv{\Psi_p}{\mF}(\mF_p^n)(\mF_p^n)\T = \tensor{\tau}_p^n$ 即为基尔霍夫应力）对网格节点 $\vect{i}$ 的合力贡献，且完全由第 $n$ 步已知的粒子属性与插值权重梯度决定。
+
+\subsection{网格更新}
+\label{subsec:ch27-grid-update}
+
+将粒子的质量、动量与力汇聚到网格节点后，即可在背景网格上执行时间积分（通常采用一阶时间积分格式）：
+\[
+  \hat{\vv}_{\vect{i}}^{n+1} = \vv_{\vect{i}}^n + \frac{\dt}{m_{\vect{i}}} \bigl(\vf_{\vect{i}} + \vf_{\vect{i}}^{\mathrm{ext}}\bigr).
+\]
+注意此处我们专门用带帽记号 $\hat{\vv}_{\vect{i}}^{n+1}$ 表示网格时间积分更新后的节点速度，以便与下一时间步重新执行 P2G 传递后所得的网格初速度 $\vv_{\vect{i}}^{n+1}$ 相区分。
+
+各类边界条件与碰撞约束（\cref{ch:mpm-boundary-treatments}）同样在这一网格更新阶段施加，我们将在后文专门展开讨论。
+
+\subsection{网格到粒子（G2P）传递}
+\label{subsec:ch27-g2p}
+
+获得更新后的网格节点速度 $\hat{\vv}_{\vect{i}}^{n+1}$ 后，需要将速度信息传递回物质粒子。G2P 阶段的核心任务是更新粒子速度 $\vv_p^{n+1}$，供随后的粒子状态平流步骤（\cref{sec:ch27-particle-state-update}）使用。
+
+最直接的做法是对网格速度直接做插值：
+\[
+  \vv_p^{n+1} = \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1}.
+\]
+这一简洁格式正是经典的\term{网格粒子法}{Particle-In-Cell, PIC}~\cite{harlow1962particle}的核心组成部分，但它具有极强的数值耗散。在实际仿真中，人们通常采用改进的传递格式，以更好地保留高频速度模态并精确守恒角动量。
+
+\subsection{不同传递格式对比}
+\label{subsec:ch27-different-transfer-schemes}
+
+不同的传递格式定义了 \textbf{P2G} 与 \textbf{G2P} 协同工作的方式，在数值稳定性、能量守恒性与物理真实感之间做出了不同的权衡。
+
+\begin{example}[网格粒子法（PIC, Particle-In-Cell）]
+  \label{exp:lec26:pic}
+  \textbf{P2G 阶段}：将粒子速度 $\vv_p$ 直接加权传递至网格：
+  \[
+    (m\vv)_{\vect{i}} = \sum_p w_{\vect{i}p}\, m_p \vv_p.
+  \]
+  \textbf{G2P 阶段}：从更新后的网格速度直接插值得到粒子新速度：
+  \[
+    \vv_p^{n+1} = \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1}.
+  \]
+  PIC 格式极其稳定且严格守恒线动量，但存在严重的数值耗散，会迅速抹平细尺度运动特征，并且不守恒角动量（自由旋转物体会逐渐停止转动）。
+\end{example}
+
+\begin{example}[流体隐式粒子法（FLIP, Fluid-Implicit-Particle）]
+  \label{exp:lec26:flip}
+  \textbf{P2G 阶段}：与 PIC 完全相同。
+
+  \textbf{G2P 阶段}：FLIP 将直接插值出的新网格速度与本时间步网格速度的\textbf{增量}按比例混合来更新粒子速度：
+  \[
+    \vv_p^{n+1} =
+    \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1}
+    + \alpha \left( \vv_p^n - \sum_{\vect{i}} w_{\vect{i}p}\, \vv_{\vect{i}}^n \right),
+  \]
+  其中 $\alpha \in [0, 1]$ 称为 \term{FLIP-PIC 混合因子}{FLIP-PIC blending factor}（$\alpha = 1$ 退化为纯 FLIP，实际中常取 $\alpha = 0.99$ 注入微量耗散以抑制振荡）。由于纯 FLIP 仅从网格插值速度变化量而不在每步抹除粒子自身携带的速度差，数值耗散得到了显著抑制。
+
+  需要注意的是，为保持粒子与网格运动场之间的嵌入相容关系，粒子位置的平流更新仍须使用 PIC 插值速度：
+  \[
+    \vx_p^{n+1} = \vx_p^n + \dt \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1}.
+  \]
+  FLIP 能在长时间尺度上保持系统机械能与细尺度涡旋特征，非常适合模拟具有丰富局部细节的流体；但由于缺乏固有的模态平滑机制（粒子自由度多于网格自由度时存在零空间振铃不稳定性），在固体仿真中容易引入速度噪声、接触穿透甚至数值失稳。
+\end{example}
+
+\begin{example}[仿射网格粒子法（APIC, Affine Particle-in-Cell）]
+  \label{exp:lec26:apic}
+  Jiang 等人~\cite{jiang2015affine}提出了引入局部\term{仿射速度场}{affine velocity fields}的 APIC 方法，以更精确地刻画粒子邻域内的局部运动并严格守恒角动量。除平动速度 $\vv_p$ 外，每颗粒子还额外存储一个局部仿射速度矩阵 $\mC_p$，粒子邻域内的速度场表示为：
+  \[
+    \vv_p(\vx) = \vv_p + \mC_p (\vx - \vx_p).
+  \]
+
+  \textbf{P2G 阶段}：动量传递同时计入粒子的平动速度与局部仿射速度贡献：
+  \[
+    (m\vv)_{\vect{i}} = \sum_p w_{\vect{i}p}\, m_p \bigl( \vv_p + \mC_p (\vx_{\vect{i}} - \vx_p) \bigr).
+  \]
+  这一修正确保粒子在 P2G 传递过程中将线动量与角动量同时无损地传递给背景网格。
+
+  \textbf{G2P 阶段}：网格速度更新完成后，同时从网格重构粒子的平动速度与仿射速度矩阵\footnote{在原文献~\cite{jiang2015affine}的标准记号中，记动量矩矩阵 $\mB_p^{n+1} = \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1} (\vx_{\vect{i}} - \vx_p)\T$，则重构出的仿射速度矩阵为 $\mC_p^{n+1} = \mB_p^{n+1} \mat{D}_p\inv$。当采用二次或三次 B 样条时，$\mat{D}_p$ 为单位矩阵 $\mI$ 的常数倍，左乘与右乘 $\mat{D}_p\inv$ 完全等价；原书讲义此处直接将乘以 $\mat{D}_p\inv$ 后的仿射速度矩阵记作了 $\mB_p^{n+1}$（即对应上文及\cref{sec:ch31-apic-transfer} 代码中的 $\mC_p^{n+1}$）。}：
+  \[
+    \vv_p^{n+1} = \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1},
+  \]
+  \[
+    \mB_p^{n+1} = \mat{D}_p\inv \sum_{\vect{i}} w_{\vect{i}p}\, \hat{\vv}_{\vect{i}}^{n+1} (\vx_{\vect{i}} - \vx_p)\T.
+  \]
+  其中 $\mat{D}_p$ 为惯性矩形式的二阶矩矩阵，定义为：
+  \[
+    \mat{D}_p = \sum_{\vect{i}} w_{\vect{i}p} (\vx_{\vect{i}} - \vx_p)(\vx_{\vect{i}} - \vx_p)\T.
+  \]
+  对于常用的二次与三次 B 样条插值核（设网格间距为 $\Delta x$），无论粒子处于网格单元内的何种位置，$\mat{D}_p$ 均恒等于各向同性常数矩阵：
+  \begin{itemize}
+    \item \textbf{二次 B 样条}：$\mat{D}_p = \dfrac{1}{4} \Delta x^2 \mI$；
+    \item \textbf{三次 B 样条}：$\mat{D}_p = \dfrac{1}{3} \Delta x^2 \mI$。
+  \end{itemize}
+  因此，$\mat{D}_p\inv$ 仅为一个全局常数缩放因子，无需在每颗粒子上重复求逆计算。
+
+  通过利用仿射速度场捕捉局部旋转与剪切模态，APIC 在滤除 FLIP 零空间高频振铃噪声的同时显著降低了 PIC 的数值耗散，并严格保持角动量守恒。尽管每颗粒子需要额外存储一个 $d \times d$ 局部矩阵 $\mC_p$ 并在传递时计算仿射项，其在实践中的额外开销十分有限，现已成为现代固体 MPM 仿真的主流传递格式。
+\end{example}
+
+\section{形变梯度与粒子状态更新}
+\label{sec:ch27-particle-state-update}
+
+在 MPM 中，每颗粒子各自携带形变梯度 $\mF_p$，用于持续追踪附着在该粒子上的局部材料微元随时间经历的拉伸、旋转与剪切形变，它是根据本构模型计算材料应力的核心状态变量。
+
+在每个时间步开始时，欧拉背景网格均处于规则、无形变的初始晶格构型，记 $t^n$ 时刻网格节点 $\vect{i}$ 的位置为 $\vx_{\vect{i}}^n$。给定网格更新后的速度场 $\hat{\vv}_{\vect{i}}^{n+1}$，我们可以通过观察背景网格在该时间步内的局部无穷小形变增量来演化粒子的形变梯度。
+
+\subsection{形变梯度更新}
+\label{subsec:ch27-deformation-gradient-update}
+
+最经典的方法是采用一阶泰勒近似更新 $\mF_p^{n+1}$（利用网格速度场在粒子位置处的空间速度梯度）：
+\[
+  \mF_p^{n+1} =
+  \left( \mI + \dt \sum_{\vect{i}} \hat{\vv}_{\vect{i}}^{n+1} (\grad w_{\vect{i}p}^n)\T \right) \mF_p^n.
+\]
+
+而在\term{移动最小二乘物质点法}{Moving Least Squares MPM, MLS-MPM}~\cite{hu2018moving}与 APIC~\cite{jiang2015affine}中，利用在 G2P 传递阶段已经重构出的局部仿射速度矩阵 $\mC_p$（即 $\mC_p^{n+1}$），形变梯度更新可以写成更加紧凑的形式。回顾粒子邻域的局部仿射速度场：
+\[
+  \vv_p(\vx) = \vv_p + \mC_p (\vx - \vx_p).
+\]
+对该仿射速度场关于空间坐标 $\vx$ 求导可知，网格运动在粒子处诱导出的局部速度梯度恰为 $\mC_p$！于是形变梯度可直接更新为：
+\[
+  \mF_p^{n+1} = \bigl( \mI + \dt\, \mC_p \bigr) \mF_p^n.
+\]
+这一表述无需在 G2P 阶段显式计算插值函数梯度 $\grad w_{\vect{i}p}$，直接复用了已聚合存储在 $\mC_p$ 中的局部仿射速度梯度信息，进一步简化了实现并降低了计算量。
+
+对于弹塑性材料，\textbf{塑性流动}（plastic flow）修正也在这一阶段执行：将上述更新所得的试探弹性形变梯度投影回材料屈服准则所定义的可行应力空间内。这一投影过程称为\term{返回映射}{return mapping}，它确保材料应力不超过塑性屈服极限，具体原理与推导将在下一章（\cref{ch:plasticity-and-viscosity}）详细阐述。
+
+\subsection{位置更新}
+\label{subsec:ch27-position-update}
+
+最后，利用更新后的粒子速度将粒子位置平流推进至 $t^{n+1}$ 时刻：
+\[
+  \vx_p^{n+1} = \vx_p^{n} + \dt\, \vv_p^{n+1}.
+\]
+
+\section{小结}
+\label{sec:ch27-summary}
+
+物质点法（MPM）仿真的单个时间步完整流程可概括为以下四个阶段：
+\begin{enumerate}
+  \item \textbf{P2G（粒子到网格传递）}：利用插值函数将粒子的质量、动量以及由本构应力算得的内力传递至背景网格节点；
+  \item \textbf{网格更新}：在背景网格节点上施加外力、执行时间积分并强制施加边界条件，更新网格节点速度；
+  \item \textbf{G2P（网格到粒子传递）}：将更新后的网格速度插值回物质粒子，并在采用 APIC 或 MLS-MPM 时同步重构局部仿射速度矩阵；
+  \item \textbf{粒子状态更新}：利用局部速度梯度更新每颗粒子的形变梯度（含必要的塑性返回映射），并按新速度平流更新粒子位置。
+\end{enumerate}
+
+这一粒子-网格混合框架为处理极端大形变与拓扑变化提供了极为自然而强大的数值工具。在下一章中，我们将探讨如何借助基于材料屈服准则的返回映射算法，在 MPM 框架中自然地引入塑性永久形变与黏性流动效应。

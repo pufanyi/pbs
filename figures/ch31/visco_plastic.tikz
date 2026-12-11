@@ -1,0 +1,60 @@
+\begin{tikzpicture}[
+  x=1.0cm,
+  y=1.0cm,
+  wall/.style={draw=black!80, line width=1.35pt},
+  callout/.style={draw=black!75, fill=white, line width=0.7pt, inner xsep=7pt, inner ysep=5pt, align=center, font=\footnotesize},
+]
+  \definecolor{barleft}{RGB}{32,140,210}
+  \definecolor{barright}{RGB}{242,188,125}
+  \definecolor{groundtan}{RGB}{232,212,180}
+
+  % Gravity arrow
+  \node[font=\small\bfseries] at (0, 4.75) {重力 $\vg$};
+  \draw[black, line width=1.8pt, -{Stealth[length=7.5pt, width=6pt]}] (0, 4.45) -- (0, 3.68);
+
+  % Arena boundaries
+  % Inner simulation domain: x in [-2.4, 2.4], y in [0, 3.1]
+  % Top sticky band: y in [3.1, 3.55]
+  % Left/right sticky bands: x in [-2.95, -2.4] and [2.4, 2.95]
+  % Bottom frictional ground: y in [-0.65, 0]
+  \fill[groundtan!70] (-2.4,-0.65) rectangle (2.4,0);
+  \fill[black!4] (-2.4, 3.10) rectangle (2.4, 3.55);
+  \fill[black!4] (-2.95, 0) rectangle (-2.4, 3.10);
+  \fill[black!4] (2.4, 0) rectangle (2.95, 3.10);
+
+  % Left bar (Bar 1): x in [-1.18, -0.36], y in [0.02, 3.08]
+  \fill[barleft!82, draw=barleft!95!black, line width=0.6pt] (-1.18, 0.02) rectangle (-0.36, 3.08);
+  \foreach \ix in {0,...,4} {
+    \foreach \iy in {0,...,16} {
+      \fill[barleft!45!black] ({-1.10 + \ix*0.165}, {0.11 + \iy*0.18}) circle[radius=1.3pt];
+    }
+  }
+
+  % Right bar (Bar 2): x in [0.36, 1.18], y in [0.02, 3.08]
+  \fill[barright!75, draw=barright!85!black, line width=0.6pt] (0.36, 0.02) rectangle (1.18, 3.08);
+  \foreach \ix in {0,...,4} {
+    \foreach \iy in {0,...,16} {
+      \fill[barright!55!black] ({0.44 + \ix*0.165}, {0.11 + \iy*0.18}) circle[radius=1.3pt];
+    }
+  }
+
+  % Wall frames
+  \draw[wall] (-2.4, 0) rectangle (2.4, 3.55);
+  \draw[wall] (-2.95, 0) rectangle (2.95, 3.10);
+
+  % Sticky wall labels
+  \node[font=\footnotesize\bfseries] at (-1.45, 3.32) {黏附壁面};
+  \node[font=\footnotesize\bfseries] at ( 1.45, 3.32) {黏附壁面};
+  \node[font=\scriptsize, rotate=90] at (-2.68, 2.30) {黏附壁面};
+  \node[font=\scriptsize, rotate=90] at ( 2.68, 2.30) {黏附壁面};
+
+  % Ground label
+  \node[font=\footnotesize\bfseries, align=center] at (0, -1.02) {摩擦地面（库仑摩擦）};
+
+  % Callout boxes for Bar 1 and Bar 2
+  \node[callout] (b1) at (-3.25, 1.05) {\textbf{柱体 1（左）}\\较高刚度、较高黏度};
+  \draw[black!80, line width=0.8pt, -{Stealth[length=5.5pt, width=4.2pt]}] (b1.east) -- (-1.20, 1.05);
+
+  \node[callout] (b2) at (3.25, 1.05) {\textbf{柱体 2（右）}\\较低刚度、较低黏度};
+  \draw[black!80, line width=0.8pt, -{Stealth[length=5.5pt, width=4.2pt]}] (b2.west) -- (1.20, 1.05);
+\end{tikzpicture}

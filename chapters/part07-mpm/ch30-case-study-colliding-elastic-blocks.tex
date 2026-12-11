@@ -1,0 +1,216 @@
+\chapter{案例研究：二维弹性块碰撞*}
+\label{ch:case-study-colliding-elastic-blocks}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://changyu.io/}{Chang Yu}（加州大学洛杉矶分校）}}
+
+\medskip
+
+至此，我们已经完整介绍了构建一个物理上合理的物质点法（MPM）仿真系统所需的全部核心理论模块——包括物质粒子离散化、插值核函数、时间积分以及粒子-网格双向数据传递格式。
+
+在本案例研究中，我们将把这些模块组装起来，实现两个弹性方块在二维空间中迎面碰撞的完整数值仿真：首先在\cref{sec:ch30-simulation-setup}中完成仿真场景配置、材料参数设定以及粒子与网格的数据结构定义；随后在\cref{sec:ch30-pic-transfer}中实现网格粒子法（PIC）传递管线，处理粒子与背景网格之间的质量、动量与弹性内力交换。
+
+本案例旨在作为超弹性材料 MPM 仿真流程的\textbf{快速入门}（quick-start）示例，暂不引入塑性流动或复杂的障碍物碰撞边界条件。
+
+在代码实现层面，我们选用 NumPy 与 \href{https://docs.taichi-lang.org/}{Taichi（太极）}编程语言作为开发框架。Taichi 能够在 CPU 与 GPU 上透明地提供高效的并行加速能力，更重要的是它原生支持\href{https://docs.taichi-lang.org/docs/sparse}{空间稀疏数据结构}，这对于大规模高性能 MPM 背景网格计算至关重要。
+
+本章完整的可执行 Python 项目代码位于仓库 \url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{10\_mpm\_elasticity} 目录中。
+
+\section{仿真设置}
+\label{sec:ch30-simulation-setup}
+
+本节定义实现最简\textbf{二维双弹性块碰撞} MPM 仿真所需的物理与数值设置，依次介绍仿真参数定义、粒子初始位置与速度采样，以及贯穿整个仿真过程的数据场结构。
+
+\subsection{物理与数值参数}
+\label{subsec:ch30-parameters}
+
+我们首先设定仿真计算域的空间与时间离散分辨率，以及弹性方块的本构材料参数：
+
+\begin{lstlisting}[language=Python,caption={物理与数值参数定义（\texttt{simulator.py}）},label={imp:lec29:property_def}]
+# simulation setup
+grid_size = 128 # background Eulerian grid's resolution, in 2D is [128, 128]
+dx = 1.0 / grid_size # the domain size is [1m, 1m] in 2D, so dx for each cell is (1/128)m
+dt = 2e-4 # time step size in second
+ppc = 8 # average particles per cell
+
+density = 1000 # mass density, unit: kg / m^3
+E, nu = 1e4, 0.3 # block's Young's modulus and Poisson's ratio
+mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + nu) * (1 - 2 * nu)) # Lame parameters
+\end{lstlisting}
+
+上述参数定义了一张均匀稠密的欧拉背景网格、粒子采样密度以及显式时间积分步长。整个二维仿真域覆盖从 $[0, 0]$ 到 $[1, 1]$（单位：$\mathrm{m}$）的单位正方形区域，目标采样密度为平均每个网格单元包含约 $8$ 颗粒子。两块弹性体的静止质量密度设为 $1000\ \mathrm{kg/m^3}$，杨氏模量设为 $10^4\ \mathrm{Pa}$，泊松比设为 $0.3$，并由此换算出拉梅参数 $\mu$ 与 $\lambda$。
+
+\subsection{初始粒子采样与场景设置}
+\label{subsec:ch30-sampling-and-scene}
+
+我们采用\textbf{均匀网格采样}在两个矩形区域内生成初始物质粒子：两个方块左右对称地布置在计算域两侧，并赋予大小相等、方向相反的水平初速度，以模拟迎面对撞实验。
+
+相较于泊松圆盘采样，均匀网格采样具有规则的晶格结构与简洁的参数化形式，对于矩形、球体等解析几何形状而言更容易编写实现。不过正如前文所述，这种高度规则的排列容易引入\term{走样伪影}{aliasing artifacts}（例如仿真中出现肉眼可见的条纹或规则网格纹理），在颗粒流等场景中可能带来不自然的结构化噪声。在本章中，为了\textbf{保持代码的极简与清晰}并将注意力集中于 MPM 核心计算管线本身，我们暂且采用均匀网格采样。
+
+\begin{lstlisting}[language=Python,caption={初始粒子采样与场景设置（\texttt{simulator.py}）},label={imp:lec29:setting}]
+# uniformly sampling material particles
+def uniform_grid(x0, y0, x1, y1, dx):
+    xx, yy = np.meshgrid(np.arange(x0, x1 + dx, dx), np.arange(y0, y1 + dx, dx))
+    return np.column_stack((xx.ravel(), yy.ravel()))
+
+box1_samples = uniform_grid(0.2, 0.4, 0.4, 0.6, dx / np.sqrt(ppc))
+box1_velocities = np.tile(np.array([10.0, 0]), (len(box1_samples), 1))
+box2_samples = uniform_grid(0.6, 0.4, 0.8, 0.6, dx / np.sqrt(ppc))
+box2_velocities = np.tile(np.array([-10.0, 0]), (len(box1_samples), 1))
+all_samples = np.concatenate([box1_samples, box2_samples], axis=0)
+all_velocities = np.concatenate([box1_velocities, box2_velocities], axis=0)
+\end{lstlisting}
+
+每块弹性体均由均匀分布的物质点组成，代表各向同性的均质超弹性体。左侧方块的初速度设为 $[+10, 0]\ \mathrm{m/s}$，右侧方块的初速度设为 $[-10, 0]\ \mathrm{m/s}$，构成总净线动量严格为零的对称迎面碰撞场景，模拟受控的高速弹性撞击实验。
+
+\subsection{粒子与网格数据场}
+\label{subsec:ch30-data-fields}
+
+接下来我们利用 Taichi 的数据场（\texttt{field}）定义每颗物质点（粒子）与背景网格节点的状态存储结构：对于物质粒子，遵循\cref{sec:ch27-material-particles}依次分配位置、速度、静止体积、质量以及 $2 \times 2$ 形变梯度场（初始化为单位矩阵 $\mI_2$）；对于背景网格，使用稠密二维数组定义节点质量场与节点速度/动量场。对于小规模二维演示而言，稠密网格数组已完全足够；在更大规模的三维场景中，感兴趣的读者可进一步利用 Taichi 的稀疏网格数据结构（SNode）加以优化。
+
+\begin{lstlisting}[language=Python,caption={粒子与网格数据场定义（\texttt{simulator.py}）},label={imp:lec29:data_def}]
+# material particles data
+N_particles = len(all_samples)
+x = ti.Vector.field(2, float, N_particles) # the position of particles
+x.from_numpy(all_samples)
+v = ti.Vector.field(2, float, N_particles) # the velocity of particles
+v.from_numpy(all_velocities)
+vol = ti.field(float, N_particles)         # the volume of particle
+vol.fill(0.2 * 0.4 / N_particles) # get the volume of each particle as V_rest / N_particles
+m = ti.field(float, N_particles)           # the mass of particle
+m.fill(vol[0] * density)
+F = ti.Matrix.field(2, 2, float, N_particles)  # the deformation gradient of particles
+F.from_numpy(np.tile(np.eye(2), (N_particles, 1, 1)))
+
+# grid data
+grid_m = ti.field(float, (grid_size, grid_size))
+grid_v = ti.Vector.field(2, float, (grid_size, grid_size))
+\end{lstlisting}
+
+\section{网格粒子法（PIC）传递}
+\label{sec:ch30-pic-transfer}
+
+在每个仿真时间步开始时，必须先将背景网格的质量与动量场清零，然后再重新累加新一轮的粒子到网格（P2G）传递数据：
+
+\begin{lstlisting}[language=Python,caption={重置背景网格（\texttt{simulator.py}）},label={imp:lec29:reset_grid}]
+def reset_grid():
+    # after each transfer, the grid is reset
+    grid_m.fill(0)
+    grid_v.fill(0)
+\end{lstlisting}
+
+对于超弹性应力计算，我们采用定义在\term{对数应变}{logarithmic strain}（亦称 \term{Hencky 应变}{Hencky strain}）空间中的 Saint Venant-Kirchhoff（StVK）本构模型，通过对形变梯度 $\mF$ 执行奇异值分解（SVD）来计算第一类 Piola-Kirchhoff 应力（PK1 应力）$\mP$：
+
+\begin{lstlisting}[language=Python,caption={对数应变空间下的 StVK 超弹性本构（\texttt{simulator.py}）},label={imp:lec29:stvk}]
+@ti.func
+def StVK_Hencky_PK1_2D(F):
+    U, sig, V = ti.svd(F)
+    inv_sig = sig.inverse()
+    e = ti.Matrix([[ti.log(sig[0, 0]), 0], [0, ti.log(sig[1, 1])]])
+    return U @ (2 * mu * inv_sig @ e + lam * e.trace() * inv_sig) @ V.transpose()
+\end{lstlisting}
+
+在粒子到网格（P2G）传递阶段，我们采用二次 B 样条插值函数（\cref{exp:lec26:quad}），将每颗粒子的质量、动量以及弹性内力冲量分配给其周围 $3 \times 3$ 邻域内的背景网格节点。该过程遵循标准的 PIC（Particle-In-Cell）格式——直接将粒子速度传递至网格，暂不存储局部仿射速度矩阵：
+
+\begin{lstlisting}[language=Python,caption={PIC 粒子到网格（P2G）传递（\texttt{simulator.py}）},label={imp:lec29:p2g}]
+@ti.kernel
+def particle_to_grid_transfer():
+    for p in range(N_particles):
+        base = (x[p] / dx - 0.5).cast(int)
+        fx = x[p] / dx - base.cast(float)
+        # quadratic B-spline interpolating functions (Section 26.2)
+        w = [0.5 * (1.5 - fx) ** 2, 0.75 - (fx - 1) ** 2, 0.5 * (fx - 0.5) ** 2]
+        # gradient of the interpolating function (Section 26.2)
+        dw_dx = [fx - 1.5, 2 * (1.0 - fx), fx - 0.5]
+
+        P = StVK_Hencky_PK1_2D(F[p])
+        for i in ti.static(range(3)):
+            for j in ti.static(range(3)):
+                offset = ti.Vector([i, j])
+                weight = w[i][0] * w[j][1]
+                grad_weight = ti.Vector([(1. / dx) * dw_dx[i][0] * w[j][1], 
+                                          w[i][0] * (1. / dx) * dw_dx[j][1]])
+
+                grid_m[base + offset] += weight * m[p] # mass transfer
+                grid_v[base + offset] += weight * m[p] * v[p] # momentum Transfer, PIC formulation
+                # internal force (stress) transfer
+                fi = -vol[p] * P @ F[p].transpose() @ grad_weight
+                grid_v[base + offset] += dt * fi
+\end{lstlisting}
+
+紧接在 P2G 传递之后（注意上方代码已将内力冲量 $\dt\, \vf_{\vect{i}}$ 直接累加进了节点动量数组 \texttt{grid\_v} 中），我们将非空网格节点的动量除以节点质量以提取更新后的节点速度，并在计算域四周边界附近通过将节点速度清零来施加黏附型狄利克雷边界条件：
+
+\begin{lstlisting}[language=Python,caption={网格更新与边界条件施加（\texttt{simulator.py}）},label={imp:lec29:grid_update}]
+@ti.kernel
+def update_grid():
+    for i, j in grid_m:
+        if grid_m[i, j] > 0:
+            grid_v[i, j] = grid_v[i, j] / grid_m[i, j] # extract updated nodal velocity from transferred nodal momentum
+
+            # Dirichlet BC near the bounding box
+            if i <= 3 or i > grid_size - 3 or j <= 2 or j > grid_size - 3:
+                grid_v[i, j] = 0
+\end{lstlisting}
+
+随后在网格到粒子（G2P）传递阶段，每颗粒子从周围 $3 \times 3$ 背景网格节点插值收集更新后的速度，并利用插值核梯度构造局部速度梯度 $\sum_{\vect{i}} \hat{\vv}_{\vect{i}}^{n+1}(\grad w_{\vect{i}p}^n)\T$，完成弹性形变梯度的一阶更新：
+
+\begin{lstlisting}[language=Python,caption={PIC 网格到粒子（G2P）传递（\texttt{simulator.py}）},label={imp:lec29:g2p}]
+@ti.kernel
+def grid_to_particle_transfer():
+    for p in range(N_particles):
+        base = (x[p] / dx - 0.5).cast(int)
+        fx = x[p] / dx - base.cast(float)
+        # quadratic B-spline interpolating functions (Section 26.2)
+        w = [0.5 * (1.5 - fx) ** 2, 0.75 - (fx - 1) ** 2, 0.5 * (fx - 0.5) ** 2]
+        # gradient of the interpolating function (Section 26.2)
+        dw_dx = [fx - 1.5, 2 * (1.0 - fx), fx - 0.5]
+
+        new_v = ti.Vector.zero(float, 2)
+        v_grad_wT = ti.Matrix.zero(float, 2, 2)
+        for i in ti.static(range(3)):
+            for j in ti.static(range(3)):
+                offset = ti.Vector([i, j])
+                weight = w[i][0] * w[j][1]
+                grad_weight = ti.Vector([(1. / dx) * dw_dx[i][0] * w[j][1], 
+                                          w[i][0] * (1. / dx) * dw_dx[j][1]])
+
+                new_v += weight * grid_v[base + offset]
+                v_grad_wT += grid_v[base + offset].outer_product(grad_weight)
+
+        v[p] = new_v
+        F[p] = (ti.Matrix.identity(float, 2) + dt * v_grad_wT) @ F[p]
+\end{lstlisting}
+
+最后，按照显式辛欧拉时间积分格式，利用新速度对粒子空间位置执行平流更新：
+
+\begin{lstlisting}[language=Python,caption={粒子状态平流更新（\texttt{simulator.py}）},label={imp:lec29:particle_update}]
+@ti.kernel
+def update_particle_state():
+    for p in range(N_particles):
+        x[p] += dt * v[p] # advection
+\end{lstlisting}
+
+将以上五个子步骤按序串联，便构成了 MPM 仿真的一个完整时间步（仿真序列结果如\cref{fig:lec29:mpm_elastic_blocks_simulation_result} 所示）：
+
+\begin{lstlisting}[language=Python,caption={MPM 单个完整时间步（\texttt{simulator.py}）},label={imp:lec29:time_step}]
+def step():
+    # a single time step of the Material Point Method (MPM) simulation
+    reset_grid()
+    particle_to_grid_transfer()
+    update_grid()
+    grid_to_particle_transfer()
+    update_particle_state()
+\end{lstlisting}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch30/mpm_elastic_blocks_simulation_result.png}
+  \caption[二维双弹性块碰撞的时间序列仿真结果]{\textbf{二维双弹性块碰撞的时间序列仿真结果。}红色与蓝色弹性方块以相反初速度相向运动，在撞击时无需任何显式碰撞检测即自然发生剧烈弹性大形变，随后相互回弹并恢复各自形状。该仿真直观展示了 MPM 框架下对称的动量交换与弹性势能存储机制。}
+  \label{fig:lec29:mpm_elastic_blocks_simulation_result}
+\end{figure}
+
+\section{小结}
+\label{sec:ch30-summary}
+
+本章实现了一个精简而完整的二维物质点法（MPM）仿真器，成功模拟了两个超弹性方块的迎面碰撞过程。该案例完整串起了 MPM 的核心计算管线，涵盖初始粒子采样、粒子与网格数据结构初始化、基于二次 B 样条的 PIC 双向传递格式，以及对数（Hencky）应变空间下的 StVK 超弹性应力计算与形变梯度演化。
+
+尽管代码十分简短，该实现已抓住了 MPM 的核心精髓，并提供了清晰易扩展的代码骨架。在下一章（\cref{ch:case-study-plastic-material-models}）中，我们将在此基础上引入 APIC 传递格式、Drucker-Prager 颗粒塑性本构、基于 SDF 的摩擦球体碰撞体以及率相关黏塑性模型，进一步模拟二维沙体碰撞飞溅与黏塑性柱体坍塌等复杂非弹性现象。
