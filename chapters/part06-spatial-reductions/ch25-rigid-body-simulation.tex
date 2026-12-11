@@ -1,0 +1,344 @@
+\chapter{刚体仿真*}
+\label{ch:rigid-body-simulation}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://dwxrycb123.github.io/}{Wenxin Du}（加州大学洛杉矶分校）}}
+
+\medskip
+
+为了将增量势接触（IPC）方法推广至刚体接触问题，我们可以借助\term{子空间方法}{subspace methods}来有效缩减系统的自由度（DOFs）数量。由于\term{刚体}{rigid body}本质上是现实世界中形变极其微小、刚度极高物体的理想化模型，描述其运动并不需要大量的自由度。这一观察直接启发了\term{仿射体动力学}{Affine Body Dynamics, ABD}~\cite{lan2022affine}方法。此外，根据子空间基的不同选取，这一思路还可灵活拓展为适用于各类软体仿真的降阶算法。
+
+\section{刚体动力学}
+\label{sec:ch25-rigid-body-dynamics}
+
+在正式介绍仿射体动力学（ABD）之前，我们先回顾模拟刚体动力学的经典方法。
+
+让我们从牛顿力学出发——具体而言，考虑质量为 $m$、位置为 $\vx(t)$ 的单个质点的牛顿第二定律：
+\[
+  \begin{aligned}
+    \dv{\vx}{t} &= \vv, \\
+    m\dv{\vv}{t} &= \vf.
+  \end{aligned}
+\]
+现在计算 $\dv{(m \vx \times \vv)}{t}$：
+\[
+  \begin{aligned}
+    \dv{(m \vx \times \vv)}{t}
+    &= m\dv{\vx}{t} \times \vv + m\vx \times \dv{\vv}{t} \\
+    &= m\vv \times \vv + \vx \times \vf \\
+    &= \vzero + \vx \times \vf \\
+    &= \vx \times \vf.
+  \end{aligned}
+\]
+其中，$m\vx \times \vv$ 称为\term{角动量}{angular momentum}，而 $\vx \times \vf$ 称为\term{力矩}{torque}。
+
+对于连续刚体 $\mathcal{B}$，我们可以在其所占体积域上进行积分：
+\[
+  \dv{}{t}\left(\int_{\mathcal{B}} \rho \vx \times \vv \dd\vx\right) = \int_{\mathcal{B}} \rho \vx \times \vf(\vx) \dd\vx,
+\]
+其中 $\rho = \rho(\vx)$ 表示刚体 $\mathcal{B}$ 在位置 $\vx$ 处的质量密度，$\vf(\vx)$ 为单位质量所受的外力（比体力）。
+
+记 $\vect{c}$ 为刚体 $\mathcal{B}$ 的\term{质心}{center of mass, COM}，质心速度为 $\vv_{\vect{c}} = \dv{\vect{c}}{t}$。由于 $\int_{\mathcal{B}} \rho \vv_{\vect{c}} \times \vv \dd\vx = \vv_{\vect{c}} \times \bigl(\int_{\mathcal{B}} \rho \vv \dd\vx\bigr) = \vv_{\vect{c}} \times (m \vv_{\vect{c}}) = \vzero$，于是有：
+\[
+  \begin{aligned}
+    \dv{}{t}\left(\int_{\mathcal{B}} \rho \vect{c} \times \vv \dd\vx\right)
+    &= \int_{\mathcal{B}} \rho \vect{c} \times \dv{\vv}{t} \dd\vx \\
+    &= \int_{\mathcal{B}} \rho \vect{c} \times \vf(\vx) \dd\vx.
+  \end{aligned}
+\]
+将上述两式相减组合可得：
+\[
+  \dv{}{t}\left(\int_{\mathcal{B}} \rho (\vx - \vect{c}) \times \vv \dd\vx\right) = \int_{\mathcal{B}} \rho (\vx - \vect{c}) \times \vf(\vx) \dd\vx.
+\]
+根据质心定义，$\int_{\mathcal{B}} \rho (\vx - \vect{c}) \dd\vx = \vzero$，因此恒有 $\int_{\mathcal{B}} \rho (\vx - \vect{c}) \times \vv_{\vect{c}} \dd\vx = \bigl(\int_{\mathcal{B}} \rho (\vx - \vect{c}) \dd\vx\bigr) \times \vv_{\vect{c}} = \vzero \times \vv_{\vect{c}} = \vzero$。由此可进一步将左端化简为：
+\[
+  \dv{}{t}\left(\int_{\mathcal{B}} \rho (\vx - \vect{c}) \times (\vv - \vv_{\vect{c}}) \dd\vx\right) = \int_{\mathcal{B}} \rho (\vx - \vect{c}) \times \vf(\vx) \dd\vx,
+\]
+其中右端即为相对于质心的合力矩 $\vect{\tau}$。
+
+将右端关于质心的力矩记作 $\vect{\tau}_{\vect{c}}$，并设刚体的\term{角速度}{angular velocity}为 $\vect{\omega}$（满足 $\vv - \vv_{\vect{c}} = \vect{\omega} \times (\vx - \vect{c})$），利用向量三重积恒等式计算左端：
+\[
+  \begin{aligned}
+    \dv{}{t}\left(\int_{\mathcal{B}} \rho (\vx - \vect{c}) \times (\vv - \vv_{\vect{c}}) \dd\vx\right)
+    &= \dv{}{t}\left(\int_{\mathcal{B}} \rho (\vx - \vect{c}) \times \bigl(\vect{\omega} \times (\vx - \vect{c})\bigr) \dd\vx\right) \\
+    &= \dv{}{t}\left(\int_{\mathcal{B}} \rho \bigl(\inner{\vx - \vect{c}}{\vx - \vect{c}} \vect{\omega} - \inner{\vx - \vect{c}}{\vect{\omega}} (\vx - \vect{c})\bigr) \dd\vx\right) \\
+    &= \dv{}{t}\bigl(\mI_{\mathcal{B}}^{\vect{c}} \vect{\omega}\bigr).
+  \end{aligned}
+\]
+其中，刚体关于质心的\term{惯性张量}{inertia tensor} $\mI_{\mathcal{B}}^{\vect{c}}$ 定义为：
+\[
+  \mI_{\mathcal{B}}^{\vect{c}} := \int_{\mathcal{B}} \rho \left(\norm{\vx - \vect{c}}_2^2 \mI_3 - (\vx - \vect{c})(\vx - \vect{c})\T \right) \dd\vx,
+\]
+这里 $\mI_3$ 表示 $3 \times 3$ 单位矩阵。由于空间位置 $\vx$ 随时间 $t$ 变化，惯性张量 $\mI_{\mathcal{B}}^{\vect{c}}$ 同样依赖于时间 $t$。设 $\mR(t)$ 为旋转矩阵（描述刚体 $\mathcal{B}$ 从时刻 $0$ 到时刻 $t$ 的姿态旋转），不难验证：
+\[
+  \mI_{\mathcal{B}}^{\vect{c}}(t) = \mR(t)\mI_{\mathcal{B}}^{\vect{c}}(0)\mR(t)\T.
+\]
+对 $\mI_{\mathcal{B}}^{\vect{c}}(t)\vect{\omega}(t)$ 关于时间求导（下简记 $\mI^{\vect{c}} = \mI_{\mathcal{B}}^{\vect{c}}(t)$），便得到欧拉刚体转动方程：
+\[
+  \vect{\tau}_{\vect{c}} = \vect{\omega} \times (\mI^{\vect{c}} \vect{\omega}) + \mI^{\vect{c}} \dv{\vect{\omega}}{t}.
+\]
+综上所述，完整的刚体动力学控制方程（牛顿-欧拉方程）为：
+\begin{equation}
+  \label{eq:lec25:rigid_body_dynamics}
+  \begin{aligned}
+    \dv{}{t}(m\vv_{\vect{c}}) &= \vf, \\
+    \vect{\omega} \times (\mI^{\vect{c}} \vect{\omega}) + \mI^{\vect{c}} \dv{\vect{\omega}}{t} &= \vect{\tau}_{\vect{c}}.
+  \end{aligned}
+\end{equation}
+这一组方程在结构上与质点牛顿第二定律高度相似：第一式刻画了合外力如何改变刚体的线动量，第二式则刻画了合力矩如何支配刚体角动量的演化。
+
+借助简单的显式时间积分格式，我们可以通过如下更新规则模拟刚体运动：
+\begin{equation}
+  \label{eq:lec25:rigid_body_explicit}
+  \begin{aligned}
+    \vv_{n+1} &= \vv_n + \dt \frac{\vf_n}{m}, \\
+    \vx_{n+1} &= \vx_n + \dt \vv_n, \\
+    \vect{\omega}_{n+1} &= \vect{\omega}_n + \dt (\mI^{\vect{c}})\inv \bigl(\vect{\tau}_{\vect{c}} - \vect{\omega} \times (\mI^{\vect{c}} \vect{\omega})\bigr), \\
+    \hat{\vq}_{n+1} &= \vq_n + \frac{\dt}{2} \vect{\omega} \vq_n, \\
+    \vq_{n+1} &= \frac{\hat{\vq}_{n+1}}{\abs{\hat{\vq}_{n+1}}}.
+  \end{aligned}
+\end{equation}
+此处 $\vq$ 是表征刚体三维旋转姿态的\term{单位四元数}{unit quaternion}，其时间步更新基于如下一阶近似推导。设旋转向量 $\dt\vect{\omega}$ 所对应的增量旋转与当前四元数旋转 $\vq$ 复合后的精确新四元数为 $\widetilde{\vq}$，利用四元数指数映射展开可得：
+\[
+  \begin{aligned}
+    \widetilde{\vq} - \vq &= e^{\frac{\dt}{2}\vect{\omega}} \vq - \vq \\
+    &= \left(\cos\frac{\norm{\vect{\omega}}\dt}{2} - 1 + \frac{\vect{\omega}}{\norm{\vect{\omega}}}\sin\frac{\norm{\vect{\omega}}\dt}{2}\right)\vq \\
+    &= \left(\Theta(\dt^2) + \frac{\dt}{2}\vect{\omega}\right)\vq,
+  \end{aligned}
+\]
+令 $\dt \to 0$ 取极限即得四元数微分关系：
+\[
+  \lim_{\dt \to 0} \frac{\widetilde{\vq} - \vq}{\dt} = \frac{1}{2} \vect{w} \vq,
+\]
+其中 $\vect{w} = (\omega_x, \omega_y, \omega_z, 0)$ 为实部为零的纯虚四元数（与角速度 $\vect{\omega}$ 对应），乘法为四元数乘法；$\widetilde{\vq}$ 即为旋转向量 $\dt\vect{\omega}$ 所代表的微小旋转与 $\vq$ 所代表的当前旋转之间的复合旋转。显式步进后再除以模长 $\abs{\hat{\vq}_{n+1}}$ 即可将四元数重新投影回单位球面上。
+
+\begin{remark}[旋转向量到四元数的转换]
+  \label{rem:lec25:quaternion}
+  绕单位轴向量 $\vu = (u_x, u_y, u_z) = u_x \vect{i} + u_y \vect{j} + u_z \vect{k}$ 旋转角度 $\theta$ 的三维旋转，可以用单位四元数表示为：
+  \[
+    \vq = e^{\frac{\theta}{2}(u_x \vect{i} + u_y \vect{j} + u_z \vect{k})}
+    = \cos\frac{\theta}{2} + (u_x \vect{i} + u_y \vect{j} + u_z \vect{k})\sin\frac{\theta}{2}
+    = \cos\frac{\theta}{2} + \vu\sin\frac{\theta}{2}.
+  \]
+\end{remark}
+
+\section{子空间仿真}
+\label{sec:ch25-subspace-sim}
+
+在本节中，我们采用子空间优化的视角推导出受约束形式的刚体动力学方程。这一变分表述将刚体动力学自然地纳入增量势接触（IPC）框架之中，为下一节引入仿射体动力学奠定基础。
+
+回顾 IPC 框架，每个时间步的动力学仿真问题被表述为如下优化问题：
+\[
+  \begin{aligned}
+    \mathbf{x}^{n+1} &= \argmin_{\mathbf{x}} E(\mathbf{x}), \\
+    \text{其中} \quad E(\mathbf{x}) &= \frac{1}{2} \norm{\mathbf{x} - \tilde{\mathbf{x}}^n}_{\mM}^2 + \dt^2 P(\mathbf{x}).
+  \end{aligned}
+\]
+此处 $E(\mathbf{x})$ 为增量势，$\mathbf{x}$ 表示待求解的全局节点（质点）位置堆叠向量，$\tilde{\mathbf{x}}^n$ 为惯性预测位置，$P(\mathbf{x})$ 为系统的总势能（包含外力势能与接触障碍势能等）。
+
+考虑刚体上的任意质点位置 $\vx$，由该刚体的旋转矩阵 $\mat{Q} \in \R^{3 \times 3}$ 与平移向量 $\vq \in \R^3$ 参数化。刚体运动学施加了几何约束 $\vx = \mat{Q} \bar{\vx} + \vq$，其中 $\bar{\vx}$ 是该质点在刚体局部参考坐标系下的常值坐标。将系统中所有刚体及其全部质点组装成全局堆叠矩阵形式，可写为：
+\[
+  \mathbf{x} = \bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q},
+\]
+其中 $\bar{\mathbf{x}}$ 与 $\bar{\mathbf{S}}$ 仅取决于各质点在刚体局部坐标系下的参考位置，是与姿态变量 $\mathbf{Q}$ 及平移变量 $\mathbf{q}$ 无关的常值装配矩阵。
+
+将这一子空间运动学关系代入 IPC 增量势极小化问题，便得到如下等式约束优化问题：
+\[
+  \begin{aligned}
+    \mathbf{Q}^{n+1}, \mathbf{q}^{n+1} &= \argmin_{\mathbf{Q}, \mathbf{q}} E(\mathbf{Q}, \mathbf{q}) \quad \text{s.t.} \quad \mathbf{f}(\mathbf{Q}) = \mathbf{0}, \\
+    \text{其中} \quad E(\mathbf{Q}, \mathbf{q}) &= \frac{1}{2} \norm{\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q} - \tilde{\mathbf{x}}^n}_{\mM}^2 + \dt^2 P(\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q}),
+  \end{aligned}
+\]
+这里的约束函数 $\mathbf{f}(\mathbf{Q}) = \mathbf{0}$ 用于强制每个刚体 $i$ 的变换矩阵 $\mat{Q}_i$ 严格满足正交刚性条件，即 $\mat{Q}_i\T \mat{Q}_i - \mI_3 = \vzero$（且 $\det(\mat{Q}_i) = 1$）。
+
+应用拉格朗日乘子法，引入拉格朗日函数：
+\[
+  G(\mathbf{Q}, \mathbf{q}, \vect{\lambda}) = E(\mathbf{Q}, \mathbf{q}) + \vect{\lambda}\T \mathbf{f}(\mathbf{Q}),
+\]
+并写出其一阶平稳性（KKT）条件：
+\[
+  \begin{aligned}
+    \grad_{\mathbf{q}} G &= \mathbf{0}, \\
+    \grad_{\mathbf{Q}} G &= \mathbf{0}, \\
+    \grad_{\vect{\lambda}} G &= \mathbf{0}.
+  \end{aligned}
+\]
+展开梯度后即可导出如下受约束刚体动力学方程组\footnote{原书在平稳性条件\cref{eq:lec25:rigid_body_constrained_formulation} 前两式的惯性项中简略了常数预测项 $-\tilde{\mathbf{x}}^n$；完整形式分别为 $\bar{\mathbf{x}}\T \mM (\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q} - \tilde{\mathbf{x}}^n)$ 与 $\bar{\mathbf{S}}\T \mM (\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q} - \tilde{\mathbf{x}}^n)$。}：
+\begin{equation}
+  \label{eq:lec25:rigid_body_constrained_formulation}
+  \begin{aligned}
+    \bar{\mathbf{x}}\T \mM (\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q}) + \dt^2 \bar{\mathbf{x}}\T \grad P(\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q}) + \bigl(\grad \mathbf{f}(\mathbf{Q})\bigr)\T \vect{\lambda} &= \mathbf{0}, \\
+    \bar{\mathbf{S}}\T \mM (\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q}) + \dt^2 \bar{\mathbf{S}}\T \grad P(\bar{\mathbf{x}} \mathbf{Q} + \bar{\mathbf{S}} \mathbf{q}) &= \mathbf{0}, \\
+    \mathbf{f}(\mathbf{Q}) &= \mathbf{0}.
+  \end{aligned}
+\end{equation}
+这一组方程在满足能量一致性与严格正交刚性约束的同时，完整刻画了子空间约束下的多刚体隐式动力学演化。
+
+\section{仿射体动力学}
+\label{sec:ch25-affine-body-dynamics}
+
+在前两节中，我们回顾了经典刚体动力学与显式积分求解，并讨论了严格正交约束下的子空间表述。
+
+当场景中包含大量几何结构复杂且发生密集接触的刚体时，利用 IPC 处理无穿透接触是一个十分自然的想法。然而，如果沿用传统刚体参数化——即用质心位置 $\vx$ 与旋转四元数 $\vq$ 来表征刚体状态——在结合投影牛顿法进行滤波线搜索时会遇到一个棘手障碍：由于四元数姿态更新的非线性性，顶点的空间轨迹关于线搜索步长 $\alpha$ 是非线性的。
+
+具体而言，记单个刚体的状态向量为 $\vect{y} = (\vx, \vq)$，其中 $\vx$ 为质心位置，$\vq$ 为表征朝向的单位四元数。在某次牛顿迭代中，设搜索方向为 $\vp = (\vp_{\vx}, \vp_{\vq})$，步长为 $\alpha$，使得试探状态更新为 $\tilde{\vect{y}} = \vect{y} + \alpha \vp$。初始位于 $\vx_v^{(0)}$（初始质心为 $\vx^{(0)}$）处的刚体表面顶点 $v$ 在更新后的空间位置为：
+\[
+  \tilde{\vx}_v = \tilde{\vq} \bigl(\vx_v^{(0)} - \vx^{(0)}\bigr) \tilde{\vq}\inv + \tilde{\vx}.
+\]
+将 $\tilde{\vect{y}} = \vect{y} + \alpha \vp$ 代入展开，可以清楚看到 $\tilde{\vx}_v$ 关于步长 $\alpha$ 呈非线性依赖：
+\[
+  \tilde{\vx}_v = (\vq + \alpha \vp_{\vq})\bigl(\vx_v^{(0)} - \vx^{(0)}\bigr)(\vq + \alpha \vp_{\vq})\inv + \vx + \alpha \vp_{\vx}.
+\]
+由于 $\tilde{\vq}$ 及其逆（含单位化）对 $\alpha$ 的作用是非线性的，顶点轨迹 $\tilde{\vx}_v(\alpha)$ 不再是一条直线段，导致标准的线性连续碰撞检测（线性 CCD）无法直接保证步进过程中的严格无穿透性\footnote{若坚持在曲流形上严格保持刚性，则需要专门针对旋转弧线轨迹设计非线性的曲面刚体连续碰撞检测算法（参见 Ferguson 等人~\cite{ferguson2021intersection}）。}。
+
+另一种直接的替代思路是将刚体建模为刚度极高的全自由度软体（例如采用极高杨氏模量的质点-弹簧模型或有限元超弹性模型），但这不仅会因高刚度引入严重的数值病态与大量额外自由度，也彻底丧失了刚体模型缩减自由度的效率优势。
+
+\textbf{仿射体动力学}（ABD）~\cite{lan2022affine}优雅地化解了这一矛盾：我们不再将正交刚性作为硬流形约束，而是允许物体发生极其微小的全局仿射形变——将静态参考位置为 $\bar{\vx}$ 的每个顶点映射为形变位置 $\bar{\vx} \mapsto \vx = \mA \bar{\vx} + \vect{b}$\footnote{原书此处行内公式将右端参考坐标误写为 $\mathbf{A}\bm{x} + \bm{b}$，结合上下文及紧随其后的雅可比矩阵 $\mJ$ 定义修正为 $\mA \bar{\vx} + \vect{b}$。为抑制非刚性的剪切与拉伸，ABD 在增量势中为每个仿射体赋予高刚度的正交罚势能（例如三维下的 $\kappa V \frobnorm{\mA\T\mA - \mI_3}^2$，或如\cref{sec:ch25-dropping-block} 那样在仿射子空间上积分高刚度超弹性应变能），从而在无需硬等式约束的前提下逼近理想刚体行为。}。记仿射变换矩阵 $\mA = (\va_1, \va_2, \va_3)\T \in \R^{3 \times 3}$、平移向量为 $\vect{b} \in \R^3$，单个三维仿射体的广义状态仅由 $12$ 个标量自由度组成：$\vect{y} = (\vect{b}\T, \va_1\T, \va_2\T, \va_3\T)\T \in \R^{12}$。于是，物体上任意顶点的世界坐标 $\vx$ 都可严格线性地表示为状态向量 $\vect{y}$ 的函数：
+\[
+  \vx = \mJ \vect{y},
+\]
+其中常值雅可比（运动学基）矩阵为 $\mJ = (\mI_{3 \times 3},\ \mI_{3 \times 3} \otimes \bar{\vx}\T) \in \R^{3 \times 12}$，符号 $\otimes$ 表示\term{克罗内克积}{Kronecker product}。
+
+这一线性参数化带来了一个至关重要的性质：在牛顿线搜索 $\tilde{\vect{y}} = \vect{y} + \alpha \vp_{\vect{y}}$ 中，所有表面顶点的位置 $\tilde{\vx}(\alpha) = \mJ(\vect{y} + \alpha \vp_{\vect{y}}) = \vx + \alpha (\mJ \vp_{\vect{y}})$ 都严格线性依赖于优化步长 $\alpha$，从而可以直接复用稳健高效的标准线性 CCD 来保证绝对无穿透！
+
+将全局堆叠顶点位置与全局仿射基矩阵仍记为 $\vx = \mJ \vect{y}$，设 $E(\vx)$ 为包含惯性项、仿射正交（或超弹性）势能与 IPC 接触障碍势能的增广增量势。原始全空间 IPC 求解如下非线性方程组：
+\[
+  \grad_{\vx} E(\vx) = \vzero,
+\]
+而 ABD 则在低维仿射子空间中求解无约束极小化的一阶最优性条件：
+\[
+  \grad_{\vect{y}} E(\mJ \vect{y}) = \vzero.
+\]
+直接应用链式法则，可得降阶子空间中的能量梯度与海森矩阵：
+\begin{equation}
+  \label{eq:lec25:newton_chain_rules}
+  \begin{aligned}
+    \grad_{\vect{y}} E(\mJ \vect{y}) &= \mJ\T \grad_{\vx} E(\vx), \\
+    D^2_{\vect{y}} E(\mJ \vect{y}) &= \mJ\T D^2_{\vx} E(\vx) \mJ.
+  \end{aligned}
+\end{equation}
+因此在每次投影牛顿迭代中，只需先将全空间梯度与对称正定投影后的海森矩阵经由 $\mJ$ 投影至仿射子空间，再求解低维线性系统 $\bigl(\mJ\T D^2_{\vx} E(\vx) \mJ\bigr) \vp_{\vect{y}} = -\mJ\T \grad_{\vx} E(\vx)$\footnote{原书此处在线性方程左端漏写了待求降阶搜索方向向量 $\vp_{\vect{y}}$，译文已补全。}，即可获得降阶牛顿搜索方向 $\vp_{\vect{y}}$（并映射回全空间顶点步长 $\vp_{\vx} = \mJ \vp_{\vect{y}}$ 执行线性 CCD 与线搜索）。
+
+有了上述关系，我们便可使用隐式欧拉时间积分轻松实现一个简单的二维 ABD 仿真器。
+
+在进入代码实现之前，不妨从几何角度直观理解这一降阶机制：在二维平面中，任何一个仿射变换（共 $6$ 个自由度）都由不共线的 $3$ 个点唯一确定。因此，若为每个刚体选定一个参考控制三角形，物体的所有表面网格顶点都可以通过相对于该三角形的常值\term{重心坐标}{barycentric coordinates}精确线性插值表示。仿真动力学仅由这个仅含 $6$ 个自由度的虚拟三角形驱动，而精细的原始表面网格则随三角形同步仿射变换并专门负责精确的碰撞检测与接触力积分——从而以极少的自由度驱动复杂几何碰撞，这正是 ABD 的几何本质。
+
+\section{案例研究：ABD 正方形下落*}
+\label{sec:ch25-dropping-block}
+
+下面我们在二维 Neo-Hookean 超弹性版的正方形自由下落场景（回顾\cref{sec:ch08-square-drop}）中实现仿射体动力学（ABD）。这只需要在标准全空间 IPC 仿真代码的基础上做少量改动即可完成。本节完整代码位于以下仓库目录中：
+\begin{itemize}
+  \item Python（CPU）：\url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{9\_reduced\_DOF} 目录。
+\end{itemize}
+
+首先，我们编写一个构建降阶子空间基矩阵的函数 \texttt{compute\_reduced\_basis}（对应\cref{eq:lec25:newton_chain_rules} 中的常值矩阵 $\mJ$）。在二维 ABD 中，我们仅允许全局仿射形变（在 $x$ 与 $y$ 两个位移分量上各自由常数项 $1$ 及线性项 $X, Y$ 张成，合计 $6$ 个自由度），因此调用时只需指定 \texttt{method=1}（多项式基）和 \texttt{order=1}（一阶线性/仿射基）即可提取仿射基矩阵：
+
+\begin{lstlisting}[language=Python,caption={计算降阶基矩阵（\texttt{utils.py}）},label={imp:lec25:compute_reduced_basis}]
+def compute_reduced_basis(x, e, vol, IB, mu_lame, lam, method, order):
+    if method == 0: # full basis, no reduction
+        basis = np.zeros((len(x) * 2, len(x) * 2))
+        for i in range(len(x) * 2):
+            basis[i][i] = 1
+        return basis
+    elif method == 1: # polynomial basis
+        if order == 1: # linear basis, or affine basis
+            basis = np.zeros((len(x) * 2, 6)) # 1, x, y for both x- and y-displacements
+            for i in range(len(x)):
+                for d in range(2):
+                    basis[i * 2 + d][d * 3] = 1
+                    basis[i * 2 + d][d * 3 + 1] = x[i][0]
+                    basis[i * 2 + d][d * 3 + 2] = x[i][1]
+        elif order == 2: # quadratic polynomial basis
+            basis = np.zeros((len(x) * 2, 12)) # 1, x, y, x^2, xy, y^2 for both x- and y-displacements
+            for i in range(len(x)):
+                for d in range(2):
+                    basis[i * 2 + d][d * 6] = 1
+                    basis[i * 2 + d][d * 6 + 1] = x[i][0]
+                    basis[i * 2 + d][d * 6 + 2] = x[i][1]
+                    basis[i * 2 + d][d * 6 + 3] = x[i][0] * x[i][0]
+                    basis[i * 2 + d][d * 6 + 4] = x[i][0] * x[i][1]
+                    basis[i * 2 + d][d * 6 + 5] = x[i][1] * x[i][1]
+        elif order == 3: # cubic polynomial basis
+            basis = np.zeros((len(x) * 2, 20)) # 1, x, y, x^2, xy, y^2, x^3, x^2y, xy^2, y^3 for both x- and y-displacements
+            for i in range(len(x)):
+                for d in range(2):
+                    basis[i * 2 + d][d * 10] = 1
+                    basis[i * 2 + d][d * 10 + 1] = x[i][0]
+                    basis[i * 2 + d][d * 10 + 2] = x[i][1]
+                    basis[i * 2 + d][d * 10 + 3] = x[i][0] * x[i][0]
+                    basis[i * 2 + d][d * 10 + 4] = x[i][0] * x[i][1]
+                    basis[i * 2 + d][d * 10 + 5] = x[i][1] * x[i][1]
+                    basis[i * 2 + d][d * 10 + 6] = x[i][0] * x[i][0] * x[i][0]
+                    basis[i * 2 + d][d * 10 + 7] = x[i][0] * x[i][0] * x[i][1]
+                    basis[i * 2 + d][d * 10 + 8] = x[i][0] * x[i][1] * x[i][1]
+                    basis[i * 2 + d][d * 10 + 9] = x[i][1] * x[i][1] * x[i][1]
+        else:
+            print("unsupported order of polynomial basis for reduced DOF")
+            exit()
+        return basis
+    else: # modal-order reduction
+        if order <= 0 or order >= len(x) * 2:
+            print("invalid number of target basis for modal reduction")
+            exit()
+        IJV = NeoHookeanEnergy.hess(x, e, vol, IB, mu_lame, lam, project_PSD=False)
+        H = sparse.coo_matrix((IJV[2], (IJV[0], IJV[1])), shape=(len(x) * 2, len(x) * 2)).tocsr()
+        eigenvalues, eigenvectors = eigsh(H, k=order, which='SM') # get 'order' eigenvectors with smallest eigenvalues
+        return eigenvectors
+\end{lstlisting}
+
+这段统一接口同时支持三种子空间构造方式：
+\begin{itemize}
+  \item \texttt{method=0} 对应无降阶的全空间仿真（返回单位矩阵）；
+  \item \texttt{method=1} 构造全局多项式基（包括一次线性/仿射基、二次多项式基与三次多项式基），在每个基向量中，各节点的位移分量表示为该节点物质空间参考坐标的多项式函数；
+  \item \texttt{method=2} 通过线性模态分析（linear modal analysis）计算降阶基：求解参考构型下弹性势能海森矩阵的特征值问题，提取与最小特征值相对应的特征向量——它们代表使系统弹性势能增长最缓慢的低频形变模态。这一方法将在下一章（\cref{ch:modal-reductions}）中展开系统讨论。
+\end{itemize}
+
+预先计算好常值降阶基矩阵 \texttt{reduced\_basis} 后，我们在时间积分器的牛顿步中依据\cref{eq:lec25:newton_chain_rules} 的链式法则，将全空间海森矩阵与梯度向量投影至子空间求解，并在解出降阶步长后乘回 \texttt{reduced\_basis} 还原为全空间顶点搜索方向，从而将整个仿真严格限制在所选子空间内：
+
+\begin{lstlisting}[language=Python,caption={计算降阶子空间搜索方向（\texttt{time\_integrator.py}）},label={imp:lec25:search_dir}]
+def search_dir(x, e, x_tilde, m, vol, IB, mu_lame, lam, y_ground, contact_area, is_DBC, reduced_basis, h):
+    projected_hess = IP_hess(x, e, x_tilde, m, vol, IB, mu_lame, lam, y_ground, contact_area, h)
+    reshaped_grad = IP_grad(x, e, x_tilde, m, vol, IB, mu_lame, lam, y_ground, contact_area, h).reshape(len(x) * 2, 1)
+    # eliminate DOF by modifying gradient and Hessian for DBC:
+    for i, j in zip(*projected_hess.nonzero()):
+        if is_DBC[int(i / 2)] | is_DBC[int(j / 2)]:
+            projected_hess[i, j] = (i == j)
+    for i in range(0, len(x)):
+        if is_DBC[i]:
+            reshaped_grad[i * 2] = reshaped_grad[i * 2 + 1] = 0.0
+    reduced_hess = reduced_basis.T.dot(projected_hess.dot(reduced_basis)) # applying chain rule
+    reduced_grad = reduced_basis.T.dot(reshaped_grad) # applying chain rule
+    return (reduced_basis.dot(spsolve(reduced_hess, -reduced_grad))).reshape(len(x), 2) # transform to full space after the solve
+\end{lstlisting}
+
+完成以上两处修改后，即可直接运行正方形下落的 ABD 仿真，结果如\cref{fig:lec25:abd_sim} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch25/abd_sim.tikz}}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/spatial-reductions/rigid-body-simulation/dropping_block.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/spatial-reductions/rigid-body-simulation/dropping_block.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[正方形下落撞击地面的 ABD 仿真]{\textbf{正方形下落撞击地面的 ABD 仿真。}图中从左至右展示了正方形下落触地、发生全局均匀仿射压缩与横向膨胀、随后回弹恢复的关键帧；背景网格（在线动图中为蓝色）为参与碰撞检测的原始精细网格，叠加的红色三角形直观展示了驱动整体运动的 $6$ 个降阶自由度。}
+  \label{fig:lec25:abd_sim}
+\end{figure}
+
+在这个演示示例中，我们特意调低了材料的刚度参数以使物体变得更软，从而清晰凸显 ABD 与标准全空间有限元 IPC 之间的行为差异：全空间软体触地时底部压缩剧烈而顶部形变滞后（呈梯形或桶状弯曲），而受限于全局仿射子空间的 ABD 方块始终保持对边平行的均匀矩形/平行四边形变形。图中背景网格（原书在线动图中显示为蓝色网格）即为用于碰撞处理的原始几何网格，而红色三角形则直观标示了控制全局运动的降阶自由度。当把仿射正交（或弹性）刚度调回高值时，该红色三角形便会几乎保持刚性，从而高效、无穿透地模拟真刚体碰撞。
+
+\section{小结}
+\label{sec:ch25-summary}
+
+本章探讨了如何利用子空间方法将 IPC 无穿透接触框架高效推广至刚体与近刚体仿真。其核心思想在于：将高维可变形体动力学投影到仍能捕获关键力学行为的低维线性子空间中，从而大幅削减系统的求解自由度（DOFs）。
+
+我们首先从牛顿力学出发推导了经典刚体动力学，得到了支配刚体线动量与角动量演化的牛顿-欧拉控制方程，并回顾了利用单位四元数追踪三维旋转姿态的显式时间积分方案。
+
+随后，作为严格刚体与全自由度变形体之间的理想折中，我们引入了\textbf{仿射体动力学}（ABD）~\cite{lan2022affine}：在保持极低自由度与高计算效率的同时，允许受高刚度势能惩罚的微小仿射形变。ABD 表述的关键优势在于所有顶点位置均严格线性依赖于投影牛顿法的优化步长，使得 IPC 中的标准线性连续碰撞检测（线性 CCD）与滤波线搜索能够直接无缝适用。
+
+通过利用低维仿射嵌入（如二维中的单三角形重心驱动、三维中的 $12$ 自由度仿射帧）驱动高分辨率表面碰撞几何，ABD 将全空间 IPC 的梯度与海森矩阵经由常值雅可比矩阵投影至低维子空间求解，为包含大量类刚体与密集复杂接触的场景提供了兼具高速度与高稳定性的仿真方案。
