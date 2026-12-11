@@ -1,0 +1,359 @@
+\chapter{模型降阶*}
+\label{ch:modal-reductions}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://zzigak.github.io/}{Žiga Kovačič}（康奈尔大学）。本章介绍的技术主要基于 Sifakis 与 Barbič 的讲义~\cite{sifakis2012finite}。}}
+
+\medskip
+
+基于有限元方法（FEM）的物理仿真能够呈现出极高的视觉真实感，但这种保真度往往伴随着高昂的计算代价。一个典型的高分辨率三维模型动辄拥有成千上万乃至数百万个自由度（DOFs），导致每个时间步都需要求解大规模方程组，计算开销巨大。对于电子游戏等需要实时交互的应用场景而言，全空间精细仿真的计算成本往往令人望而却步。本章将系统介绍\term{模型降阶}{model reduction}（亦常称\term{模态降阶}{modal reduction}）——这是一类通过在低维空间中逼近系统动力学行为来大幅减轻计算负担的强有力技术。
+
+模型降阶的核心思想，是将高维状态位移向量 $\vu \in \R^{dn}$（其中 $n$ 为网格顶点数，$d$ 为空间维数）替换为维数远小于它的\term{降阶坐标}{reduced coordinates}向量 $\vq \in \R^r$（满足 $r \ll dn$）。具体而言，我们将全空间动力学方程投影到一个精心挑选的低维子空间上，使其以极少的自由度捕获物体最显著的主导形变行为。
+
+我们将首先从线性系统入手，通过\term{线性模态分析}{linear modal analysis}建立基于物体固有振动模态的直观理论基础；随后将这些概念推广至大尺度的\term{非线性形变}{nonlinear deformations}，重点剖析并解决由此带来的内力求值瓶颈。任何模型降阶方案的成败都高度依赖于高质量子空间基的选取，为此我们最后将探讨两类代表性构基路线：利用\term{主成分分析}{Principal Component Analysis, PCA}的数据驱动方法，以及基于\term{模态导数}{modal derivatives}的物理驱动方法。
+
+\section{线性模态分析}
+\label{sec:ch26-linear-modal-analysis}
+
+我们先从最简单的线弹性模型（\cref{eq:lec13:strain_energy_lin}）开启模型降阶之旅。尽管线弹性模型仅适用于小形变情形，但它为理解子空间仿真的核心概念提供了清晰而直观的切入点。
+
+\subsection{振动模态的物理直觉}
+\label{subsec:ch26-vibration-modes}
+
+受激弹性物体的形变并非杂乱无章，而是表现为一系列特定特征形态的叠加振动，这些基本振动形态称为\term{模态}{modes}。每一种基本振动形态对应的空间位移分布称为\term{振型}{mode shape}（模态形状），表征了物体的一种特定基本变形方式。物体在任意时刻的整体运动，都可由各个振型对总形变的贡献程度来完整描述，这一贡献量即为该模态的\term{模态幅值}{modal amplitude}。
+
+每个模态都关联着一个特定的\term{固有频率}{natural frequency}。低频模态对应于大尺度、低能量的整体形变（例如音叉的基础弯曲振动）；而高频模态则代表局部复杂、高能量的细微振动，这类高频振动在视觉上往往难以察觉，且会在阻尼作用下迅速耗散衰减。
+
+由此引出一个关键洞见：物体绝大多数肉眼可见的宏观动态行为，仅用少数几个低频模态便足以精准刻画。通过将仿真自由度限制在这些主导低频模态张成的子空间内，就能构建出极其高效的动力学近似。需要特别牢记的是，线性模态分析仅在小形变范围内成立——此时材料的力学响应保持近似线性，即抵抗形变的弹性恢复内力与位移量成正比（胡克定律）。在离散有限元设定下，这一线性关系由常值\term{刚度矩阵}{stiffness matrix} $\mK$ 刻画（当弹性内力记作恢复力 $-\mK\vu$ 时，力关于位移的导数 $-\mK$ 即为应变能海森矩阵的负值，而 $\mK$ 本身为应变能海森矩阵）。一旦进入大形变范畴，系统的切线刚度会随形变状态剧烈改变，单纯的线性模态分析便不再适用。
+
+\subsection{计算振动模态}
+\label{subsec:ch26-computing-modes}
+
+求解上述固有振动模态归结为一个\term{广义特征值问题}{generalized eigenvalue problem}。求解前需先组装全空间系统矩阵并施加边界约束。自此往后，除二维演示外我们默认讨论三维系统（$d = 3$）：
+\begin{enumerate}
+  \item 首先对弹性体进行空间离散，组装全局质量矩阵 $\mM \in \R^{3n \times 3n}$ 与全局刚度矩阵 $\mK \in \R^{3n \times 3n}$；
+  \item 为处理狄利克雷边界条件（固定顶点），从 $\mM$ 与 $\mK$ 中删去固定自由度所对应的行与列，得到消去约束后的子矩阵 $\hat{\mM}$ 与 $\hat{\mK}$。
+\end{enumerate}
+
+随后在这些消去固定约束的矩阵上求解广义特征值问题：
+\begin{equation}
+  \label{eq:lec26:linear_system}
+  \hat{\mK}\hat{\vect{\psi}}_i = \lambda_i \hat{\mM}\hat{\vect{\psi}}_i.
+\end{equation}
+
+\begin{example}[广义特征值问题的物理诠释]
+  \label{exp:lec26:eigenproblem_intuition}
+  \cref{eq:lec26:linear_system} 是理解机械系统自由振动的基石。让我们逐一拆解其中的核心物理量（以下在不引起混淆时省略消元帽号）：
+  \begin{itemize}
+    \item $\mK \in \R^{3n \times 3n}$ 是全局\textbf{刚度矩阵}，它将节点位移映射为弹性恢复内力（量级满足 $\vf_{\mathrm{elastic}} = \mK\vu$）；$\mK$ 的数值越大，意味着物体抵抗形变的能力越强。
+    \item $\mM \in \R^{3n \times 3n}$ 是全局\textbf{质量矩阵}，它将节点加速度映射为惯性力（$\vf_{\mathrm{inertial}} = \mM\va$）。
+    \item \textbf{特征向量} $\vect{\psi}_i \in \R^{3n}$ 即为第 $i$ 阶\textbf{振型}，描述了该阶固有振动模态的空间位移分布形态（固定自由度处补零）。
+    \item \textbf{特征值} $\lambda_i \in \R$ 等于对应模态 $\vect{\psi}_i$ 的\textbf{固有角频率的平方}。
+  \end{itemize}
+\end{example}
+
+特征方程 $\mK\vect{\psi}_i = \lambda_i \mM\vect{\psi}_i$ 从物理本质上揭示了模态形变 $\vect{\psi}_i$ 的特殊性：如果将物体恰好拉成 $\vect{\psi}_i$ 所示的形状后释放，物体内部产生的弹性恢复力（$\mK\vect{\psi}_i$）与维持该形状做简谐正弦振动所需的惯性力（$\mM\vect{\psi}_i$）在每个自由度上都严格成比例！
+
+换言之，\textbf{模态}正是使弹性力与惯性力在空间方向上完全对齐的特征形变形状。较小的特征值对应于低能量的柔和变形模态，它们对视觉动画效果起着决定性作用。
+
+特征求解器会输出自由度上的特征值 $\lambda_i$ 与特征向量 $\hat{\vect{\psi}}_i$（在固定自由度位置补零后即得全空间振型向量 $\vect{\psi}_i \in \R^{3n}$）。特征值等于振动固有角频率的平方，即 $\lambda_i = \omega_i^2$，特征向量则给出振型。为了检验特征求解是否正确，工程上通常将各阶模态按随时间 $t$ 变化的正弦函数 $\vect{\psi}_i \sin(\omega_i t)$ 单独播放动画，直观检查其振动形态。
+
+实际降阶时，我们选取前 $r$ 个最小非零特征值所对应的模态向量，按列组装成\term{模态基矩阵}{modal basis matrix}：
+\[
+  \mU = [\vect{\psi}_1, \dots, \vect{\psi}_r] \in \R^{3n \times r}.
+\]
+
+\subsection{线性动力学的子空间仿真}
+\label{subsec:ch26-linear-subspace-sim}
+
+下面来看模态基矩阵 $\mU$ 如何大幅加速动力学仿真。带阻尼线弹性系统的全空间二阶运动微分方程为：
+\begin{equation}
+  \label{eq:lec26:main_ode}
+  \mM\ddot{\vu} + \mat{D}\dot{\vu} + \mK\vu = \vf_{\mathrm{ext}},
+\end{equation}
+其中 $\mat{D}$ 为\term{阻尼矩阵}{damping matrix}，$\vf_{\mathrm{ext}}$ 为外力向量。为了对该高维系统降阶，我们引入子空间方法的核心近似假定——将全空间位移 $\vu(t)$ 近似表示为各阶模态基向量的线性组合：
+\[
+  \vu(t) \approx \mU\vq(t).
+\]
+此处 $\vq(t) \in \R^r$ 即为\textbf{降阶坐标}（或\textbf{模态幅值}）向量，理想情况下维数满足 $r \ll 3n$。其中每个分量 $q_i(t)$ 定量刻画了时刻 $t$ 的总形变中包含“多少”第 $i$ 阶模态 $\vect{\psi}_i$。
+
+为了导出关于降阶坐标 $\vq(t)$ 的运动方程，我们将近似式 $\vu(t) \approx \mU\vq(t)$ 代入\cref{eq:lec26:main_ode}，并在方程两端左乘 $\mU\T$ 将残差正交投影到模态子空间上（伽辽金投影）：
+\[
+  \mU\T \bigl(\mM(\mU\ddot{\vq}) + \mat{D}(\mU\dot{\vq}) + \mK(\mU\vq)\bigr) = \mU\T\vf_{\mathrm{ext}},
+\]
+整理括号即得：
+\[
+  (\mU\T\mM\mU)\ddot{\vq} + (\mU\T\mat{D}\mU)\dot{\vq} + (\mU\T\mK\mU)\vq = \mU\T\vf_{\mathrm{ext}}.
+\]
+接下来便是线性模态分析最巧妙之处：利用对称正定广义特征值问题的代数性质，我们可以对特征向量进行尺度缩放，使其满足\term{质量正交归一}{mass-orthonormal}条件，即 $\vect{\psi}_i\T\mM\vect{\psi}_j = \delta_{ij}$（当 $i = j$ 时为 $1$，当 $i \neq j$ 时为 $0$）。
+
+\begin{method}[特征向量的质量正交归一化]
+  \label{met:lec26:mass_orthonormalization}
+  要实现投影质量矩阵化简为单位矩阵（$\mU\T\mM\mU = \mI$），模态基必须满足\textbf{质量正交归一性}，这可通过两步完成。首先，由于 $\mK$ 与 $\mM$ 均为实对称矩阵且 $\mM$ 正定，广义特征值问题天然产生\textbf{$\mM$-正交}（M-orthogonal）的特征向量，即对任意两个不同模态 $i \neq j$ 均有 $\vect{\psi}_i\T \mM \vect{\psi}_j = 0$（对于重特征值子空间亦可做 $\mM$-施密特正交化），这保证了投影质量矩阵的所有非对角元恒为零。其次，为使对角元全部等于 $1$，我们用特征求解器输出的原始特征向量 $\tilde{\vect{\psi}}_i$ 除以自身的质量加权范数进行显式归一化：
+  \begin{equation}
+    \label{eq:lec26:mass_normalization}
+    \vect{\psi}_i = \frac{\tilde{\vect{\psi}}_i}{\sqrt{\tilde{\vect{\psi}}_i\T \mM \tilde{\vect{\psi}}_i}}.
+  \end{equation}
+  归一化后的向量满足 $\vect{\psi}_i\T \mM \vect{\psi}_i = 1$，将其按列组装为基矩阵 $\mU$。$\mM$-正交性与 $\mM$-归一化共同保证了投影质量矩阵严格等于单位矩阵，从而实现降阶微分方程组的完全解耦。
+\end{method}
+
+利用质量正交归一性，投影后的系统矩阵立即获得极大化简：
+\begin{itemize}
+  \item $\mU\T\mM\mU = \mI$；
+  \item $\mU\T\mK\mU = \mat{\Lambda}$，其中 $\mat{\Lambda} = \diag(\lambda_1, \dots, \lambda_r)$ 是由各阶特征值组成的对角矩阵（因为 $\vect{\psi}_i\T\mK\vect{\psi}_j = \lambda_j \vect{\psi}_i\T\mM\vect{\psi}_j = \lambda_j \delta_{ij}$）。
+\end{itemize}
+
+进一步，若采用工程中广泛使用的\term{瑞利阻尼}{Rayleigh damping}模型，即假设阻尼矩阵是质量矩阵与刚度矩阵的线性组合 $\mat{D} = \alpha\mM + \beta\mK$（$\alpha, \beta \ge 0$ 为阻尼系数），则投影阻尼矩阵也同步对角化：
+\[
+  \mU\T\mat{D}\mU = \alpha\mI + \beta\mat{\Lambda}.
+\]
+这意味着最终的降阶系统彻底解耦为 $r$ 个彼此完全独立的标量一维常微分方程（谐振子方程）：
+\begin{equation}
+  \label{eq:lec26:linear_system_simple}
+  \ddot{q}_i + (\alpha + \beta\lambda_i)\dot{q}_i + \lambda_i q_i = \vect{\psi}_i\T \vf_{\mathrm{ext}}, \qquad i = 1, \dots, r.
+\end{equation}
+
+\begin{method}[线性模态仿真流程]
+  \label{met:lec10:linear_modal_simulation}
+  整个线性模态仿真流程可以清晰地划分为一次性的离线预计算阶段与极高效的运行时循环阶段。
+
+  \textbf{离线预计算（Precomputation）：}
+  \begin{enumerate}
+    \item 对几何体进行有限元空间离散，组装全局质量矩阵 $\mM$ 与刚度矩阵 $\mK$（并消去固定边界自由度）；
+    \item 求解广义特征值问题 $\mK\vect{\psi}_i = \lambda_i \mM\vect{\psi}_i$，提取最小的 $r$ 个非零特征值 $\lambda_i$ 及其特征向量 $\vect{\psi}_i$；
+    \item 按\cref{met:lec26:mass_orthonormalization} 执行质量正交归一化，组装模态基矩阵 $\mU = [\vect{\psi}_1, \dots, \vect{\psi}_r]$。
+  \end{enumerate}
+
+  \textbf{运行时循环（Runtime Loop，每个时间步）：}
+  \begin{enumerate}
+    \item 在全空间中计算外力向量 $\vf_{\mathrm{ext}}$（如重力、用户鼠标拖拽交互力等）；
+    \item 将外力投影至模态子空间：$\vf_{\mathrm{reduced}} = \mU\T\vf_{\mathrm{ext}}$；
+    \item 对每个模态 $i = 1, \dots, r$，独立求解一维常微分方程（\cref{eq:lec26:linear_system_simple}）以更新模态幅值 $q_i$（由于是一维线性方程，可直接采用无条件稳定且仅需标量四则运算的隐式时间积分格式甚至解析积分）；
+    \item 重构全空间位移场用于画面渲染：$\vu = \mU\vq$。
+  \end{enumerate}
+\end{method}
+
+由此带来的计算加速是惊人的：我们不再需要在每个时间步求解规模高达 $3n \times 3n$ 的大型耦合线性方程组，而只需独立更新 $r$ 个极简单的一维标量方程——在实际应用中，$3n$ 往往高达数万乃至数百万，而模态数 $r$ 通常仅需取 $20 \sim 50$！
+
+\section{线性模态分析演示*}
+\label{sec:ch26-linear-demo}
+
+我们在固体仿真教程仓库的 \href{https://github.com/phys-sim-book/solid-sim-tutorial/blob/main/9_reduced_DOF/linear.py}{\texttt{solid-sim-tutorial/9\_reduced\_DOF/linear.py}} 中针对一根二维悬臂梁完整实现了上述线性模态分析流程。
+
+\subsection{可视化振型}
+\label{subsec:ch26-visualizing-modes}
+
+遵循上一节所述的预计算步骤，我们先利用有限元方法组装悬臂梁的全局质量矩阵（$\mM$）与线弹性刚度矩阵（$\mK$）。将悬臂梁底端施加固定边界条件后，求解广义特征值问题（$\mK\vx = \lambda\mM\vx$），提取频率最低的前若干阶振型（$\vect{\psi}_i$）及其固有角频率（$\omega_i = \sqrt{\lambda_i}$）。
+
+随后，我们按简谐运动规律 $\vect{\psi}_i \sin(\omega_i t)$ 驱动悬臂梁形变以可视化各阶模态。\cref{fig:lec25:modes_1-6} 展示了在如下材料与几何参数下计算得到的前六阶振动模态：
+\begin{lstlisting}[language=Python,numbers=none]
+E = 5e7   # Young's modulus
+nu = 0.3  # Poisson's ratio
+rho = 500 # Density
+# Height : length ratio = 1 : 15
+\end{lstlisting}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch26/modes_1_6.tikz}}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/spatial-reductions/modal-reductions/linear_demo.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/spatial-reductions/modal-reductions/linear_demo.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[计算得到的前六阶固有振动模态可视化]{\textbf{计算得到的前六阶固有振动模态可视化。}各阶模态按固有频率从低（左）到高（右）依次排列，呈现出愈发复杂的空间变形形态：从一阶简单悬臂弯曲，逐步过渡到多波节 S 形弯曲与轴向拉伸压缩形态（第 4 阶）。}
+  \label{fig:lec25:modes_1-6}
+\end{figure}
+
+\subsection{大形变下的伪影}
+\label{subsec:ch26-large-def-artifacts}
+
+线性模态分析最根本的局限性在于：当物体经历大尺度形变（尤其是大旋转）时，会产生严重的非物理视觉伪影。为了直观揭示这一缺陷，我们专门针对第一阶弯曲模态设计了第二组实验。
+
+在该实验中，我们增大一阶弯曲模态的幅值，使悬臂梁从初始静止直立状态一路形变至大挠度偏转状态，并实时追踪绘制两项关键几何指标：
+\begin{enumerate}
+  \item \textbf{中心线弧长（Centerline Arc Length）}：对于真实的不可伸长细梁，在纯弯曲过程中其中轴线弧长应当保持恒定不变；
+  \item \textbf{总面积（二维体积，Total Area）}：对于近似不可压缩或常规弹性材料，纯弯曲下的二维横截总面积也应基本保持守恒。
+\end{enumerate}
+
+然而如\cref{fig:lec25:linear_model_artifacts} 所示，随着梁自由端横向位移的增大，线性模态模型给出了严重违背物理规律的预测：\textbf{（1）悬臂梁的中心线发生了显著的非物理拉伸}；\textbf{（2）梁的总面积也随之显著膨胀增大}\footnote{原书在\cref{fig:lec25:linear_model_artifacts} 的英文图注末尾笔误写作“面积减小（decrease in total area）”，实际如正文此处结论及右图曲线所示，线性模态将有限旋转线性化为切向直线位移，导致梁变长变宽、总面积随挠度呈二次方非物理膨胀增大。}。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.98\textwidth}{!}{\input{figures/ch26/linear_model_artifacts.tikz}}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/spatial-reductions/modal-reductions/linear_demo.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/spatial-reductions/modal-reductions/linear_demo.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[线性模态模型在大形变下的伪影演示]{\textbf{线性模态模型在大形变下的伪影演示。}（左）悬臂梁沿第一阶线性弯曲模态外推形变的不同挠度快照；（中）中心线弧长随端部相对位移显著非物理伸长的变化曲线；（右）总面积随端部相对位移显著非物理膨胀的变化曲线。}
+  \label{fig:lec25:linear_model_artifacts}
+\end{figure}
+
+之所以出现这些伪影，是因为线性运动学与线弹性模型无法刻画大旋转所固有的几何非线性效应（一阶模态在顶端仅指向水平切向，无法产生向内回缩的法向二次位移分量）。这一失效正是激励下一节非线性模型降阶方法的直接动因——我们需要在保留子空间低维高效性的同时，准确模拟大尺度且物理可信的非线性变形运动。
+
+\section{非线性系统的模型降阶}
+\label{sec:ch26-nonlinear-reductions}
+
+线性模态分析虽然计算效率极高，但其小形变假设严重限制了适用范围。在模拟屈曲（buckling）、大幅度弯曲或大角度扭转等视觉效果丰富的力学现象时，线性模型会产生难以接受的失真伪影——正如上一节所展示的，简单线性叠加无法捕捉物体弯曲时自由端自然向内回缩的几何效应（foreshortening），从而造成荒谬的长度拉伸与体积膨胀。为了准确刻画这些关键的非线性力学效应，我们必须将模型降阶直接应用于完整的非线性运动方程。
+
+\subsection{非线性运动方程的投影}
+\label{subsec:ch26-projecting-nonlinear}
+
+包含阻尼的一般超弹性固体全空间非线性运动方程为：
+\begin{equation}
+  \label{eq:lec26:nonlinear_system}
+  \mM\ddot{\vu} + \mat{D}\dot{\vu} + \vf_{\mathrm{int}}(\vu) = \vf_{\mathrm{ext}}.
+\end{equation}
+与线弹性情形（\cref{eq:lec26:main_ode}）相比，此处的线性弹性恢复力 $\mK\vu$ 被替换为一般的非线性\term{内力函数}{internal force function} $\vf_{\mathrm{int}}(\vu)$（此处约定置于等号左端，即等于弹性应变能关于位移的梯度 $\grad_{\vu} E(\vu)$）。这种非线性既可能源于材料的本构模型（非线性应力-应变关系），也可能源于有限应变度量本身（大旋转下的几何非线性）。
+
+我们沿用与线性情形完全相同的子空间投影路线：假设已经构造出一个合适的时不变降阶基矩阵 $\mU \in \R^{3n \times r}$（其中 $r \ll 3n$，基矩阵的具体构造方法将在\cref{sec:ch26-basis-choice} 详述），并用降阶坐标 $\vq \in \R^r$ 线性逼近全空间位移场 $\vu$：
+\[
+  \vu(t) \approx \mU\vq(t).
+\]
+将其代入\cref{eq:lec26:nonlinear_system}，并在方程两端左乘 $\mU\T$ 将动力学投影至子空间，得到\textbf{降阶非线性运动方程}：
+\[
+  \mU\T\mM\mU\ddot{\vq} + \mU\T\mat{D}\mU\dot{\vq} + \mU\T\vf_{\mathrm{int}}(\mU\vq) = \mU\T\vf_{\mathrm{ext}}.
+\]
+假定我们已预先对基矩阵进行了质量正交归一化处理，使其满足 $\mU\T\mM\mU = \mI$，则上式化简为：
+\begin{equation}
+  \label{eq:lec26:simplified_nonlinear}
+  \ddot{\vq} + \hat{\mat{D}} \dot{\vq} + \hat{\vf}_{\mathrm{int}}(\vq) = \hat{\vf}_{\mathrm{ext}},
+\end{equation}
+其中各项降阶量定义如下：
+\begin{itemize}
+  \item $\hat{\mat{D}} = \mU\T\mat{D}\mU \in \R^{r \times r}$ 为降阶阻尼矩阵；
+  \item $\hat{\vf}_{\mathrm{int}}(\vq) = \mU\T\vf_{\mathrm{int}}(\mU\vq) \in \R^r$ 为\term{降阶内力}{reduced internal force}向量；
+  \item $\hat{\vf}_{\mathrm{ext}} = \mU\T\vf_{\mathrm{ext}} \in \R^r$ 为降阶外力向量。
+\end{itemize}
+
+与线性情形截然不同的是，\cref{eq:lec26:simplified_nonlinear} 中的降阶系统不再是一组彼此独立的标量一维谐振子——非线性降阶内力 $\hat{\vf}_{\mathrm{int}}(\vq)$ 将 $\vq$ 的所有模态分量紧密耦合在一起。这随之引出了两个核心问题：
+\begin{enumerate}
+  \item 如何高效地对这个耦合的非线性低维系统进行时间步进求解？
+  \item 如何选取一个能够有效表达非线性大形变的优质子空间基矩阵 $\mU$？（见\cref{sec:ch26-basis-choice}）
+\end{enumerate}
+
+\subsection{时间步进与求值瓶颈}
+\label{subsec:ch26-evaluation-bottleneck}
+
+为了稳定求解\cref{eq:lec26:simplified_nonlinear}，通常需要采用隐式时间积分格式以克服弹性系统中常见的高频数值刚性。在每个隐式时间步（及其牛顿迭代步）中，都需要求解一个涉及内力导数的线性方程组。对于降阶系统，这意味着我们需要计算 $r \times r$ 的\term{降阶切线刚度矩阵}{reduced tangent stiffness matrix} $\hat{\mK}(\vq)$：
+\[
+  \hat{\mK}(\vq) = D_{\vq} \hat{\vf}_{\mathrm{int}}(\vq).
+\]
+利用链式法则，可以将其与全空间切线刚度矩阵 $\mK(\vu) = D_{\vu}\vf_{\mathrm{int}}(\vu)$ 联系起来：
+\[
+  \begin{aligned}
+    \hat{\mK}(\vq)
+    &= D_{\vq} \bigl( \mU\T\vf_{\mathrm{int}}(\mU\vq) \bigr)
+     = \mU\T D_{\vq} \bigl(\vf_{\mathrm{int}}(\mU\vq)\bigr) \\
+    &= \mU\T \left( \left. D_{\vu} \bigl(\vf_{\mathrm{int}}(\vu)\bigr)\right|_{\vu = \mU\vq} D_{\vq}(\mU\vq) \right) \\
+    &= \mU\T \mK(\mU\vq) \mU.
+  \end{aligned}
+\]
+在每个时间步中，隐式积分器只需针对包含 $\hat{\mK}(\vq)$ 的 $r \times r$ 稠密线性系统执行直接求解（如 Cholesky 或 LU 分解，复杂度仅为 $O(r^3)$）。由于 $r \ll 3n$，相比于直接求解原始 $3n \times 3n$ 大型稀疏线性系统，线性求解器阶段的开销得到了质的飞跃。
+
+然而，此时浮现出一个致命的\textbf{求值性能瓶颈}：我们该如何高效计算降阶内力 $\hat{\vf}_{\mathrm{int}}(\vq)$ 与降阶切线刚度 $\hat{\mK}(\vq)$？如果采用最朴素直接的做法，每一步都需要依次执行以下四步：
+\begin{enumerate}
+  \item 获取当前降阶坐标 $\vq$；
+  \item \textbf{反投影（De-project）}重构全空间位移场：$\vu = \mU\vq$；
+  \item \textbf{全空间求值（Evaluate）}：遍历高分辨率网格中的所有有限元单元，逐单元计算并组装全空间内力 $\vf_{\mathrm{int}}(\vu)$ 与全空间切线刚度矩阵 $\mK(\vu)$；
+  \item \textbf{重投影（Project back）}回降阶子空间：计算 $\hat{\vf}_{\mathrm{int}} = \mU\T\vf_{\mathrm{int}}$ 与 $\hat{\mK} = \mU\T\mK\mU$。
+\end{enumerate}
+
+这一朴素流程极其缓慢——因为第 3 步依然需要完整遍历原始高分辨率网格的所有单元（复杂度仍为 $O(n)$），使得模型降阶摆脱网格规模依赖的初衷彻底落空！更糟糕的是，在第 4 步中显式计算稠密-稀疏矩阵三重乘积 $\mU\T\mK\mU$ 无论在计算量还是内存带宽上都代价高昂。
+
+\subsection{加速内力求值}
+\label{subsec:ch26-accelerating-force}
+
+要想让非线性模型降阶真正具备实用价值，我们必须设法在不显式构造全空间内力与全空间刚度矩阵的前提下，直接以与原始网格顶点数 $n$ 无关的子空间复杂度高效评估 $\hat{\vf}_{\mathrm{int}}(\vq)$ 与 $\hat{\mK}(\vq)$。
+
+\subsubsection{多项式拟合（针对特定材料）}
+
+对于某些特定本构模型，可以利用其代数结构导出完全解析的预计算加速方案。典型代表是几何非线性但本构线性的 St.\ Venant-Kirchhoff（StVK）模型：在该模型下，格林应变张量是位移 $\vu$ 的二次函数，因此全空间内力向量 $\vf_{\mathrm{int}}(\vu)$ 的每一个分量都是关于 $\vu$ 各分量的三次多项式。
+
+由于 $\vu = \mU\vq$ 是线性映射，降阶内力 $\hat{\vf}_{\mathrm{int}}(\vq) = \mU\T\vf_{\mathrm{int}}(\mU\vq)$ 的每个分量自然也是关于 $r$ 个降阶坐标分量 $q_1, \dots, q_r$ 的多元三次多项式！因此，我们可以在离线预计算阶段一次性算出并存储这组 $r$ 元三次多项式的全部张量系数。到了运行时阶段，计算 $\hat{\vf}_{\mathrm{int}}(\vq)$ 及其导数 $\hat{\mK}(\vq)$ 就简化为纯粹的多项式求值：内力与切线刚度多项式求值的时间复杂度为 $O(r^4)$，隐式积分稠密线性系统求解的复杂度为 $O(r^3)$。当模态维数较小时（例如 $r < 30$），这一开销完全可控，且彻底独立于原始网格规模 $n$。不过，这种解析方法的局限性也十分明显：它仅适用于内力恰好为低阶多项式的特定材料本构，无法处理包含对数项、分式项或奇异值分解的一般超弹性模型（如 Neo-Hookean 或共旋弹性模型）。
+
+\subsubsection{求积降阶（针对一般材料）}
+
+针对任意一般非线性超弹性材料，一种更具普适性与威力的解决方案是\term{求积降阶}{cubature}~\cite{an2008optimizing}。其核心洞见在于重新审视降阶内力的体积分结构。
+
+子空间中的降阶弹性应变能 $\hat{E}(\vq)$ 等于在子空间位移场 $\vu = \mU\vq$ 下评估的全空间应变能积分：
+\[
+  \hat{E}(\vq) = E(\mU\vq) = \int_{\Omega_0} \Psi\bigl(\mF(\mU\vq, \vX)\bigr) \dd V,
+\]
+其中 $\Omega_0$ 为参考物质域，$\Psi$ 为应变能密度函数，$\mF(\mU\vq, \vX)$ 为物质点 $\vX$ 处的形变梯度。降阶内力 $\hat{\vf}_{\mathrm{int}}(\vq)$ 即为该降阶能量关于降阶坐标 $\vq$ 的梯度。将求导算子移入积分号内可得：
+\[
+  \hat{\vf}_{\mathrm{int}}(\vq) = \grad_{\vq} \hat{E}(\vq) = \int_{\Omega_0} \grad_{\vq}\Psi\bigl(\mF(\mU\vq, \vX)\bigr) \dd V.
+\]
+上式表明，降阶内力本质上是\emph{降阶能量密度梯度}在整个物体参考体积上的积分（其中左乘 $\mU\T$ 的子空间投影算子已通过链式法则隐含在梯度算子 $\grad_{\vq}$ 之中）。
+
+标准有限元之所以缓慢，是因为它通过对网格中全部数万乃至数百万个单元逐一求和来精确计算该积分；而求积降阶（cubature）则仿照高斯数值求积的思想，仅选取极少数（记为 $T$ 个）预先挑出的代表性采样点（求积点或关键单元）$\vX_j \in \Omega_0$，用加权和来近似整个体积分：
+\begin{equation}
+  \label{eq:lec25:cuabture_force}
+  \hat{\vf}_{\mathrm{int}}(\vq) \approx \sum_{j=1}^{T} w_j \left.\grad_{\vq}\Psi\bigl(\mF(\mU\vq, \vX)\bigr)\right|_{\vX = \vX_j}.
+\end{equation}
+令人惊喜的是，求积采样点数量 $T$ 可以取得非常小（通常仅与子空间维数 $r$ 同量级），却依然能给出高精度的降阶力与刚度近似。具体而言，采样点位置（单元）$\vX_j$ 及其非负权重 $w_j \ge 0$（非负性保证了正定能量海森性质得以保持）在离线预计算阶段通过稀疏非负最小二乘优化确定，使其在一组具有代表性的“训练形变姿态”样本上最佳拟合真实的降阶内力。
+
+到了运行时阶段，评估降阶内力 $\hat{\vf}_{\mathrm{int}}(\vq)$ 与降阶切线刚度 $\hat{\mK}(\vq)$ 仅需遍历这 $T$ 个采样单元！计算开销由此完全摆脱了对原始网格分辨率 $n$ 的依赖，使得复杂一般非线性超弹性材料的实时子空间仿真成为现实。
+
+不难注意到，无论是多项式拟合还是求积降阶，整个降阶模型能否逼真再现大尺度形变，归根结底取决于我们\emph{如何}选取基矩阵 $\mU$ 使其最有效地张成非线性形变空间——这正是下一节的主题。
+
+\section{非线性形变的基空间选取}
+\label{sec:ch26-basis-choice}
+
+降阶模型的上限直接由时不变基矩阵 $\mU \in \R^{3n \times r}$ 的质量决定（前文我们一直假定该矩阵已经给定，并预先完成了质量正交归一化 $\mU\T\mM\mU = \mI$）。一个优秀的非线性子空间基必须能够以尽量少的列向量，准确覆盖物体在运行过程中可能出现的非线性大形变流形（包括大弯曲伴随的几何回缩等二次耦合效应）。
+
+\subsection{基于仿真数据的基（本征正交分解 POD）}
+\label{subsec:ch26-pod-basis}
+
+第一类路线是数据驱动方法，通常称为\term{主正交方向}{Principal Orthogonal Directions, POD}（在计算力学文献中亦称\term{本征正交分解}{Proper Orthogonal Decomposition, POD}），它直接从已有的全空间仿真数据中提取统计最优的线性子空间基。
+
+具体流程分为两步：首先，离线运行一次或多次未降阶的全空间非线性仿真，采集具有代表性的 $N$ 帧位移形变状态向量（称为快照，snapshots）$\{\vu_1, \vu_2, \dots, \vu_N\}$；随后，将这些快照按列拼接成数据矩阵 $\mA = [\vu_1, \vu_2, \dots, \vu_N] \in \R^{3n \times N}$，并在质量加权内积 $\inner{\vx}{\vect{y}}_{\mM} = \vx\T\mM\vect{y}$ 下对矩阵 $\mA$ 执行奇异值分解（SVD）——这一技术通常称为\term{质量加权主成分分析}{mass-PCA}\footnote{具体实现时，可先取质量矩阵的因子分解 $\mM = \mat{L}\mat{L}\T$（对集中质量对角阵仅需对角元开方 $\mM^{1/2}$），对加权快照矩阵 $\tilde{\mA} = \mat{L}\T\mA$ 做标准 SVD 分解 $\tilde{\mA} = \tilde{\mU}\mSigma\mV\T$，再令 $\mU = \mat{L}\invT \tilde{\mU}_{(:, 1:r)}$，即自动满足 $\mU\T\mM\mU = \mI$。}。提取分解 $\mA = \mU\mSigma\mV\T$ 中前 $r$ 个最大奇异值所对应的左奇异向量列，即可构成质量正交归一的降阶基矩阵 $\mU$！
+
+尽管 POD 基在最小二乘重构误差意义下对训练数据是最优的，但它的核心缺陷也显而易见：在构建降阶模型之前，必须先耗费高昂算力跑完漫长的全空间离线预仿真，且所得基的泛化能力受限于离线采样时所施加的特定外力激励。
+
+\subsection{基于模态导数的基}
+\label{subsec:ch26-modal-derivatives}
+
+第二类路线直接通过分析弹性系统在平衡态附近的二阶本征非线性响应来自动解析构造基空间，完全无需像 POD 那样预先运行昂贵的全空间动力学仿真。
+
+其核心物理洞见在于：一阶线性振动模态之所以在大形变下产生伪影，是因为它们构成的基空间是不完备的——当非线性弹性系统沿某一阶线性模态方向受到激励发生有限偏转时，由于几何与材料非线性耦合，其他方向上的伴随修正形变（例如悬臂梁弯曲时的轴向回缩）会\textbf{自然协同涌现}。而\textbf{模态导数}（modal derivatives）恰恰精确捕捉了这些二阶非线性耦合形变！
+
+从数学上推导，我们考察沿线性模态矩阵 $\mU_{\mathrm{lin}} = [\vect{\psi}_1, \dots, \vect{\psi}_k]$ 方向施加参数化准静态载荷时系统的静力平衡形变解 $\vu(\vp)$：令平衡方程满足 $\vf_{\mathrm{int}}\bigl(\vu(\vp)\bigr) = \mM\mU_{\mathrm{lin}}\mat{\Lambda}\vp$，其中 $\mat{\Lambda}$ 为前 $k$ 阶线性模态固有角频率平方组成的对角矩阵，$\vp = (p_1, \dots, p_k)\T \in \R^k$ 为模态激励幅值参数向量。将隐函数解 $\vu(\vp)$ 在无形变平衡态 $\vp = \vzero$ 附近做二阶泰勒级数展开：
+\[
+  \vu(\vp) = \sum_{i=1}^k \vect{\psi}_i p_i + \frac{1}{2} \sum_{i=1}^k \sum_{j=1}^k \mat{\Phi}_{ij} p_i p_j + O(\norm{\vp}^3).
+\]
+这一展开式清晰揭示了非线性弹性系统的响应层次结构：
+\begin{itemize}
+  \item 一阶导数项 $\vect{\psi}_i = \left.\pdv{\vu}{p_i}\right|_{\vp=\vzero}$ 恰好就是我们熟知的线性振动模态，刻画了系统对所施加载荷的初始线性切向响应；
+  \item 至关重要的非线性几何与本构耦合效应则由二阶混合偏导数项给出：
+  \[
+    \mat{\Phi}_{ij} = \left.\frac{\partial^2 \vu}{\partial p_i \partial p_j}\right|_{\vp=\vzero},
+  \]
+  这组二阶导数向量 $\mat{\Phi}_{ij} \in \R^{3n}$ 即称为\textbf{模态导数}（由对称性 $\mat{\Phi}_{ij} = \mat{\Phi}_{ji}$，共有 $k(k+1)/2$ 个独立模态导数）。对平衡方程两端在 $\vp = \vzero$ 处求二阶偏导可知，每个模态导数向量 $\mat{\Phi}_{ij}$ 都只需以参考构型下的常值切线刚度矩阵 $\mK$ 为系数矩阵求解一次线性方程组即可直接算出（且多个右端项可复用同一次稀疏因子分解）。
+\end{itemize}
+
+由于全部线性模态与模态导数的并集 $\{\vect{\psi}_i, \mat{\Phi}_{ij}\}$ 包含 $k + k(k+1)/2$ 个向量，直接全部放入基矩阵通常维数偏高且存在近似线性相关。工程上的标准做法是：收集前 $k$ 阶线性模态及其全部模态导数，根据相应模态的特征频率对它们进行幅度加权缩放以优先保留低频主导贡献，最后执行一次质量加权主成分分析（mass-PCA）提取最重要的前 $r$ 个正交组合形状，即可生成紧凑的 $r$ 维基矩阵 $\mU$。这种方法无需任何关于运行时外力的先验假设或全空间预仿真，便能构建出高质量的通用非线性降阶基。
+
+关于模态导数的完整二阶张量推导与实现细节，读者可进一步参阅 Sifakis 与 Barbič 的 SIGGRAPH 经典课程讲义~\cite{sifakis2012finite}。
+
+\section{小结}
+\label{sec:ch26-summary}
+
+本章系统探讨了通过将高维弹性动力学系统投影至精心构造的低维子空间来大幅加速物理仿真的模型（模态）降阶技术：
+\begin{itemize}
+  \item \textbf{线性模态分析}以物体的固有振动模态作为质量正交归一基向量，在瑞利阻尼假设下将大规模耦合方程组彻底解耦为 $r$ 个彼此独立的一维谐振子常微分方程，求解效率极高；但受限于小形变线性化假设，该方法在大挠度旋转下会产生中心线非物理拉伸与体积膨胀等严重伪影。
+  \item \textbf{非线性模型降阶}通过将完整的非线性运动方程投影至低维子空间，成功克服了大形变失真问题。其核心算法挑战在于如何在不遍历高分辨率全空间网格的前提下高效评估降阶内力与降阶切线刚度——这可以通过针对特定本构（如 StVK）的预计算三次多项式拟合，或针对任意一般超弹性材料的稀疏采样\textbf{求积降阶}（cubature）~\cite{an2008optimizing}方法圆满解决。
+  \item 任何降阶模型的仿真品质都高度依赖于\textbf{子空间基的选取}：主要包含对全空间离线仿真快照执行质量加权主成分分析的数据驱动方法（POD），以及无需全空间预仿真、直接通过二阶平衡微分解耦捕捉线性模态间非线性耦合效应的物理驱动\textbf{模态导数}（modal derivatives）~\cite{sifakis2012finite}方法。
+\end{itemize}

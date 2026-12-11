@@ -1,0 +1,353 @@
+\chapter{案例研究：基于位置的网格仿真*}
+\label{ch:case-study-mesh-simulation}
+
+本章通过一个完整的案例研究，演示如何从零实现一套基于位置的三维体网格（volumetric mesh）弹性动力学仿真系统。
+
+核心算法实现了两类基础几何约束：用于提供抗拉伸刚度的边距离约束，以及用于维持材料不可压缩性（体积守恒）的四面体体积约束。此外，该仿真系统还引入了将粗分辨率四面体仿真网格与高精细度三角形视觉渲染网格相解耦的工程架构，并配合重心坐标蒙皮（barycentric skinning）与空间哈希加速技术，在保持高帧率实时物理仿真的同时实现高质量的精细几何渲染。
+
+在代码实现层面，我们同样采用 \href{https://docs.taichi-lang.org/}{Taichi} 并行编程框架，以充分利用现代 GPU 的大规模并行计算能力来处理具有复杂拓扑的三维体网格仿真。
+
+本章完整的可执行 Python 项目代码位于仓库 \url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{13\_pbd\_mesh} 目录中。
+
+\section{体积守恒约束}
+\label{sec:ch34-volume-constraints}
+
+不可压缩或近似不可压缩材料的物理仿真在计算机图形学中有着广泛应用。在传统的基于力的仿真框架中，强制施加不可压缩性通常需要联立求解一个复杂的压力泊松方程（Poisson equation）；相比之下，PBD 提供了一条更加直接且简洁的路径——直接通过几何约束来强制保持单元体积守恒。
+
+\subsection{理论：四面体体积约束表述}
+\label{subsec:ch34-tet-volume-theory}
+
+对于离散为四面体网格的三维实体对象，可以通过约束每个四面体单元的当前有向体积使其保持在初始静止体积，从而在离散层面上近似实现材料的不可压缩性（并防止四面体发生翻转塌缩）。
+
+\begin{definition}[四面体体积约束]
+  \label{def:volume:tetrahedral}
+  给定一个由四个顶点位置 $\vp_1, \vp_2, \vp_3, \vp_4$ 张成、静止体积为 $V_0$ 的四面体，其\term{四面体体积约束}{tetrahedral volume constraint}函数 $C$ 定义为：
+  \begin{equation}
+    \label{eq:volume:tetra_constraint}
+    C(\vp_1, \vp_2, \vp_3, \vp_4) = \frac{1}{6} \bigl( (\vp_2 - \vp_1) \times (\vp_3 - \vp_1) \bigr) \cdot (\vp_4 - \vp_1) - V_0.
+  \end{equation}
+  当 $C = 0$ 时，该体积约束得到满足。
+\end{definition}
+
+该约束函数关于四个顶点位置的解析梯度分别为\footnote{原书此处在写出 $\grad_{\vp_1} C$ 与 $\grad_{\vp_3} C$ 时未翻转奇偶排列对应的叉乘顺序；此处已按一致的底面外法向右手环绕顺序（对应下文代码中的 \texttt{vol\_id\_order} 索引表）修正，使其严格满足平移不变性 $\sum_{i=1}^{4} \grad_{\vp_i} C = \vzero$。}：
+\[
+  \begin{aligned}
+    \grad_{\vp_1} C &= \frac{1}{6} \bigl( (\vp_4 - \vp_2) \times (\vp_3 - \vp_2) \bigr), \\
+    \grad_{\vp_2} C &= \frac{1}{6} \bigl( (\vp_4 - \vp_3) \times (\vp_1 - \vp_3) \bigr), \\
+    \grad_{\vp_3} C &= \frac{1}{6} \bigl( (\vp_2 - \vp_4) \times (\vp_1 - \vp_4) \bigr), \\
+    \grad_{\vp_4} C &= \frac{1}{6} \bigl( (\vp_2 - \vp_1) \times (\vp_3 - \vp_1) \bigr).
+  \end{aligned}
+\]
+从几何上看，每个顶点的梯度向量恰好垂直于该顶点在四面体中所正对的底面三角形，且其模长正比于该相对底面的面积（等于相对底面面积的 $\frac{1}{3}$）。利用这四个梯度向量计算各顶点的位置修正，遵循标准 PBD 投影机制，标量拉格朗日乘子 $\lambda$ 计算如下：
+\begin{equation}
+  \label{eq:volume:lambda}
+  \lambda = \frac{C(\vp_1, \vp_2, \vp_3, \vp_4)}{\sum_{i=1}^{4} w_i \norm{\grad_{\vp_i} C}^2},
+\end{equation}
+其中 $w_i = 1 / m_i$ 为顶点 $i$ 的质量逆。各顶点的位置修正量随即由下式给出：
+\begin{equation}
+  \label{eq:volume:position_correction}
+  \Delta \vp_i = -\lambda\, w_i\, \grad_{\vp_i} C.
+\end{equation}
+
+\subsection{实现：体积约束求解器}
+\label{subsec:ch34-tet-volume-impl}
+
+\begin{lstlisting}[language=Python,caption={基于 XPBD 投影的四面体体积约束求解核函数}]
+@ti.kernel
+def solve_volumes(
+    compliance: ti.f64, dt: ti.f64, num_tets: ti.i32,
+    pos: ti.template(), tet_ids: ti.template(), rest_vol: ti.template(), inv_mass: ti.template(),
+    vol_id_order: ti.template(), lambdas: ti.template()):
+    """Solve volume constraints using PBD projection - implements Equation (34.1.3)"""
+    alpha = compliance / (dt * dt)
+    for i in range(num_tets):
+        p_indices = ti.Vector([tet_ids[i, 0], tet_ids[i, 1], tet_ids[i, 2], tet_ids[i, 3]])
+        w_sum = 0.0
+        grads = ti.Matrix.zero(ti.f64, 4, 3)
+        for j in ti.static(range(4)):
+            ids = ti.Vector([p_indices[vol_id_order[j, c]] for c in range(3)])
+            p0, p1, p2 = pos[ids[0]], pos[ids[1]], pos[ids[2]]
+            grad = (p1 - p0).cross(p2 - p0) / 6.0
+            grads[j, :] = grad
+            w_sum += inv_mass[p_indices[j]] * grad.norm_sqr()
+        if w_sum == 0.0: continue
+        C = get_tet_volume(p_indices, pos) - rest_vol[i]
+        dlambda = -(C + alpha * lambdas[i]) / (w_sum + alpha)
+        lambdas[i] += dlambda
+        for j in ti.static(range(4)):
+            pos[p_indices[j]] += dlambda * inv_mass[p_indices[j]] * grads[j, :]
+\end{lstlisting}
+
+该核函数根据\cref{eq:volume:tetra_constraint} 导出的叉乘公式计算四个顶点的体积梯度，其中预定义的局部面索引表 \texttt{vol\_id\_order} 确保了计算相对底面叉乘时顶点环绕方向与外法向严格一致。约束违背量 \texttt{C} 由当前四面体有向体积减去静止体积得到，拉格朗日乘子增量 \texttt{dlambda}（部分文献记作 \texttt{s}）则依据\cref{eq:volume:lambda} 并结合 XPBD 柔度软化项计算得出。
+
+其中计算单个四面体有向体积的辅助设备函数如下：
+
+\begin{lstlisting}[language=Python,caption={利用标量三重积计算四面体有向体积}]
+@ti.func
+def get_tet_volume(p_indices):
+    """Calculate tetrahedral volume using scalar triple product - implements Equation (34.1.1)"""
+    p0, p1, p2, p3 = pos[p_indices[0]], pos[p_indices[1]], pos[p_indices[2]], pos[p_indices[3]]
+    return (p1 - p0).cross(p2 - p0).dot(p3 - p0) / 6.0
+\end{lstlisting}
+
+该函数直接利用标量三重积公式实现了\cref{eq:volume:tetra_constraint} 中的四面体有向体积求值。
+
+在物理初始化阶段，我们需要预先计算每个四面体的静止体积并据此分配顶点质量：
+
+\begin{lstlisting}[language=Python,caption={初始化四面体静止体积与顶点质量逆分布}]
+@ti.kernel
+def init_physics():
+    """Initialize physics state including rest volumes for constraints"""
+    inv_mass.fill(0.0)
+    for i in range(num_tets):
+        p_indices = ti.Vector([tet_ids[i, 0], tet_ids[i, 1], tet_ids[i, 2], tet_ids[i, 3]])
+        vol = get_tet_volume(p_indices)
+        rest_vol[i] = vol
+        if vol > 0.0:
+            p_inv_mass = 1.0 / (vol / 4.0)
+            for j in ti.static(range(4)):
+                inv_mass[p_indices[j]] += p_inv_mass
+\end{lstlisting}
+
+所有四面体的静止体积在初始化时一次性算出并存入 \texttt{rest\_vol} 供后续约束求解使用；同时依据四面体体积向四个顶点分摊质量权重，使得从属于较大体积四面体的顶点获得相应的惯性质量。
+
+\section{用于抗拉伸的边约束}
+\label{sec:ch34-edge-constraints}
+
+单独施加体积守恒约束只能保证四面体的总体积不变，却无法阻止四面体在保持体积的同时发生剧烈的剪切或拉长畸变。引入边约束能够为体网格提供必要的抗拉伸与抗剪切刚度，通过将四面体各条棱边的长度约束在其静止长度附近，防止网格在外力作用下过度形变，从而维持体网格的整体结构完整性。
+
+\subsection{理论：距离约束表述}
+\label{subsec:ch34-edge-constraint-theory}
+
+三维体网格中的边约束在数学形式上与\cref{ch:case-study-cloth-simulation} 布料仿真所使用的距离约束完全一致：四面体网格中的每一条唯一棱边都被视为连接其两个端点顶点的距离约束。
+
+\begin{definition}[边距离约束]
+  \label{def:mesh:edge_constraint}
+  给定由静止长度为 $d$ 的网格棱边相连的两个顶点，记其当前位置为 $\vp_1$ 与 $\vp_2$，则\term{边距离约束}{edge distance constraint}函数 $C$ 定义为：
+  \begin{equation}
+    \label{eq:mesh:edge_constraint}
+    C(\vp_1, \vp_2) = \norm{\vp_1 - \vp_2} - d.
+  \end{equation}
+  当 $C = 0$ 时，该边约束得到满足。
+\end{definition}
+
+该约束函数关于两个顶点位置的梯度为：
+\[
+  \grad_{\vp_1} C = \frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}} = \vn
+  \qquad \text{以及} \qquad
+  \grad_{\vp_2} C = -\frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}} = -\vn,
+\]
+其中 $\vn$ 为沿该棱边方向的单位向量。
+
+依照标准 PBD 投影公式，标量拉格朗日乘子 $\lambda$ 计算如下：
+\begin{equation}
+  \label{eq:mesh:edge_lambda}
+  \lambda = \frac{C(\vp_1, \vp_2)}{w_1 \norm{\grad_{\vp_1} C}^2 + w_2 \norm{\grad_{\vp_2} C}^2} = \frac{\norm{\vp_1 - \vp_2} - d}{w_1 + w_2},
+\end{equation}
+其中 $w_i = 1 / m_i$ 为顶点 $i$ 的质量逆。
+
+由此得到两个端点的位置修正量：
+\begin{equation}
+  \label{eq:mesh:edge_correction}
+  \begin{aligned}
+    \Delta \vp_1 &= -\frac{w_1}{w_1 + w_2}\bigl(\norm{\vp_1 - \vp_2} - d\bigr)\vn, \\
+    \Delta \vp_2 &= +\frac{w_2}{w_1 + w_2}\bigl(\norm{\vp_1 - \vp_2} - d\bigr)\vn.
+  \end{aligned}
+\end{equation}
+上述修正量按照两个顶点的质量逆比例分配边长误差，从而严格保证线动量守恒与角动量守恒。
+
+\subsection{实现：边约束求解器}
+\label{subsec:ch34-edge-constraint-impl}
+
+\begin{lstlisting}[language=Python,caption={基于 XPBD 投影的四面体边约束求解核函数}]
+@ti.kernel
+def solve_edges(
+    compliance: ti.f64, dt: ti.f64, num_edges: ti.i32,
+    pos: ti.template(), edge_ids: ti.template(), edge_lengths: ti.template(),
+    inv_mass: ti.template(), lambdas: ti.template()):
+    """Solve edge constraints using PBD projection - implements Equation (34.2.3)"""
+    alpha = compliance / (dt * dt)
+    for i in range(num_edges):
+        id0, id1 = edge_ids[i, 0], edge_ids[i, 1]
+        w0, w1 = inv_mass[id0], inv_mass[id1]
+        w_sum = w0 + w1
+        if w_sum == 0.0: continue
+        delta = pos[id0] - pos[id1]
+        dist = delta.norm()
+        if dist == 0.0: continue
+        grad = delta / dist
+        C = dist - edge_lengths[i]
+        dlambda = -(C + alpha * lambdas[i]) / (w_sum + alpha)
+        lambdas[i] += dlambda
+        pos[id0] += dlambda * w0 * grad
+        pos[id1] -= dlambda * w1 * grad
+\end{lstlisting}
+
+该核函数直接实现了\cref{eq:mesh:edge_correction}：约束违背量 \texttt{C} 为当前棱边长度与静止边长之差；拉格朗日乘子增量 \texttt{dlambda}（部分文献记作 \texttt{s}）在\cref{eq:mesh:edge_lambda} 的基础上引入了 XPBD 柔度项；两个端点以相反符号更新位置以保持系统动量守恒。
+
+同样地，我们在仿真开始前一次性预计算所有四面体棱边的静止长度：
+
+\begin{lstlisting}[language=Python,caption={初始化四面体网格所有边约束的静止长度}]
+@ti.kernel
+def init_physics():
+    """Initialize physics state including rest lengths for edge constraints"""
+    for i in range(num_edges):
+        id0, id1 = edge_ids[i, 0], edge_ids[i, 1]
+        edge_lengths[i] = (pos[id0] - pos[id1]).norm()
+\end{lstlisting}
+
+在每个时间子步中，我们按如下顺序组织 XPBD 乘子重置与两类约束的交替求解：
+
+\begin{lstlisting}[language=Python,caption={包含 XPBD 乘子重置的完整子步约束求解循环}]
+def substep():
+    pre_solve(sdt, 1, num_particles, gravity, box_min, box_max, pos, prev_pos, vel, inv_mass)
+    # XPBD: reset lambdas once per substep (they accumulate across solver iterations)
+    reset_constraint_lambdas(num_edges, num_tets, edge_lambdas, vol_lambdas)
+    for _ in range(solver_iterations):
+        solve_edges(edge_compliance, sdt, num_edges, pos, edge_ids, edge_lengths, inv_mass, edge_lambdas)
+        solve_volumes(vol_compliance, sdt, num_tets, pos, tet_ids, rest_vol, inv_mass, vol_id_order, vol_lambdas)
+    post_solve(sdt, num_particles, pos, prev_pos, vel, inv_mass)
+\end{lstlisting}
+
+注意每次迭代中我们先求解边约束，再求解体积约束：先通过边约束为四面体网格建立局部边长结构稳定性，能够让随后的体积守恒投影在更加规整的单元构型上高效工作。
+
+通过调节两类约束各自的柔度参数，即可组合出截然不同的固体力学质感：
+
+\begin{lstlisting}[language=Python,caption={边约束柔度与体积约束柔度参数配置}]
+edge_compliance = 0.0  # Very stiff stretching (nearly inextensible)
+vol_compliance = 0.0   # Very stiff volume (nearly incompressible)
+\end{lstlisting}
+
+柔度值越小，对应的变形抵抗刚度越高。边柔度与体积柔度之间的配比直接决定了宏观本构行为：例如，较高的边柔度搭配极低的体积柔度可以模拟柔软但几乎不可压缩的橡胶/果冻状材质（允许剪切变形但保持总体积不变），而将两者均设为接近零的低柔度值则能得到高刚度且不可压缩的硬质弹性体。
+
+\section{完整的网格仿真}
+\label{sec:ch34-mesh-framework}
+
+现在我们将边约束与体积约束整合进完整的三维体网格仿真管线。主仿真子步首先预测位置，接着在迭代循环中交替投影边约束与体积约束，最后根据修正后的位置反推更新粒子速度：
+
+\begin{lstlisting}[language=Python,caption={三维体网格仿真的单子步主循环概览}]
+def substep():
+    """Complete mesh simulation integrating all components"""
+    pre_solve(sdt, 1)
+    for _ in range(solver_iterations):
+        solve_edges(edge_compliance, sdt)
+        solve_volumes(vol_compliance, sdt)
+    post_solve(sdt)
+\end{lstlisting}
+
+如前所述，求解器在每次迭代中先通过边约束维持局部骨架结构，再通过体积约束施加不可压缩性。
+
+本案例实现的一项关键工程亮点在于\textbf{物理仿真网格与视觉渲染网格的解耦}（embedded mesh deformation）：我们在底层采用较粗糙的四面体笼网执行高效的物理约束求解，而在表层采用高分辨率的精细三角形网格负责高质量画面渲染：
+
+\begin{lstlisting}[language=Python,caption={四面体仿真网格与三角形视觉网格的数据场定义}]
+# Simulation mesh (tetrahedral)
+pos = ti.Vector.field(3, dtype=ti.f64, shape=num_particles)
+tet_ids = ti.field(ti.i32, shape=(num_tets, 4))
+edge_ids = ti.field(ti.i32, shape=(num_edges, 2))
+
+# Visual mesh (triangular)
+vis_mesh_rest_pos = ti.Vector.field(3, dtype=ti.f64, shape=num_vis_verts)
+vis_mesh_pos = ti.Vector.field(3, dtype=ti.f64, shape=num_vis_verts)
+vis_mesh_indices = ti.field(ti.i32, shape=num_vis_tris * 3)
+\end{lstlisting}
+
+这种双层几何解耦设计使我们无需在数万乃至数十万顶点的表面精细模型上直接跑物理求解，即可兼得粗四面体网格的高帧率仿真性能与精细三角网格的丰富几何细节。
+
+具体而言，视觉网格顶点的形变位置利用预先绑定在宿主四面体上的\term{重心坐标蒙皮}{barycentric skinning}实时插值更新：
+
+\begin{lstlisting}[language=Python,caption={基于重心坐标蒙皮实时更新视觉网格顶点位置}]
+@ti.kernel
+def update_vis_mesh():
+    """Update visual mesh using barycentric skinning"""
+    for i in range(num_vis_verts):
+        tet_idx = skinning_info_tet_idx[i]
+        if tet_idx < 0:
+            vis_mesh_pos[i] = vis_mesh_rest_pos[i]
+            continue
+        
+        p_indices = ti.Vector([tet_ids[tet_idx, 0], tet_ids[tet_idx, 1], tet_ids[tet_idx, 2], tet_ids[tet_idx, 3]])
+        p0, p1, p2, p3 = pos[p_indices[0]], pos[p_indices[1]], pos[p_indices[2]], pos[p_indices[3]]
+        b = skinning_info_bary_weights[i]
+        b3 = 1.0 - b.sum()
+        vis_mesh_pos[i] = b[0] * p0 + b[1] * p1 + b[2] * p2 + b3 * p3
+\end{lstlisting}
+
+通过四个顶点的重心坐标线性组合 $b_0 \vp_0 + b_1 \vp_1 + b_2 \vp_2 + b_3 \vp_3$（其中 $b_3 = 1 - b_0 - b_1 - b_2$），表层视觉网格能够平滑自然地跟随底层四面体网格发生形变。
+
+为了在初始化阶段快速为每个视觉网格顶点查找到包含它的宿主四面体并计算重心权重，我们引入三维\term{空间哈希网格}{spatial hash grid}来加速空间邻域查询：
+
+\begin{lstlisting}[language=Python,caption={构建用于加速蒙皮绑定的三维空间哈希网格}]
+def build_hash_grid():
+    """Multi-step process to build the spatial hash grid for skinning acceleration"""
+    grid_cell_counts.fill(0)
+    
+    @ti.kernel
+    def count_verts_in_cells():
+        for i in range(num_vis_verts):
+            cell = get_grid_cell(vis_mesh_rest_pos[i])
+            ti.atomic_add(grid_cell_counts[cell], 1)
+    
+    count_verts_in_cells()
+    
+    # Build prefix sum for cell starts
+    total_verts = 0
+    counts_np = grid_cell_counts.to_numpy()
+    starts_np = np.zeros_like(counts_np)
+    for i in range(GRID_SIZE):
+        for j in range(GRID_SIZE):
+            for k in range(GRID_SIZE):
+                starts_np[i, j, k] = total_verts
+                total_verts += counts_np[i, j, k]
+    grid_cell_starts.from_numpy(starts_np)
+\end{lstlisting}
+
+借助“单元计数 + 前缀和（prefix sum）偏移表”构建的紧凑空间加速结构，即便面对高面数的复杂精细模型，初始化蒙皮绑定阶段也能在极短时间内完成。
+
+最后，仿真器在预测步中还集成了简洁的轴对齐包围盒（AABB）边界碰撞约束处理：
+
+\begin{lstlisting}[language=Python,caption={轴对齐包围盒碰撞裁剪与预测步核函数}]
+@ti.func
+def clamp_to_box(p):
+    """Clamp a position to stay within the collision box bounds"""
+    return ti.Vector([
+        ti.max(box_min[0], ti.min(box_max[0], p[0])),
+        ti.max(box_min[1], ti.min(box_max[1], p[1])),
+        ti.max(box_min[2], ti.min(box_max[2], p[2]))
+    ])
+
+@ti.kernel
+def pre_solve(dt: ti.f64, use_gravity: ti.i32):
+    for i in range(num_particles):
+        if inv_mass[i] == 0.0: continue
+        if use_gravity != 0:
+            vel[i] += gravity * dt
+        prev_pos[i] = pos[i]
+        pos[i] += vel[i] * dt
+        
+        pos[i] = clamp_to_box(pos[i])
+\end{lstlisting}
+
+这种直接位置裁剪提供了基础而高效的壁面与地面碰撞响应，确保所有仿真粒子始终留在预设的包围盒求解域内部。
+
+\subsection{仿真结果}
+\label{subsec:ch34-simulation-results}
+
+完整的三维体网格仿真器仅利用几何约束投影便呈现出真实稳健的弹性体动力学表现，充分展示了大形变恢复、体积不可压缩保持以及与包围盒边界之间的复杂碰撞交互（见\cref{fig:mesh:dragon}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{ch34/dragon_filmstrip.png}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/position-based-simulations/case-study-mesh-simulation/mesh_framework.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/position-based-simulations/case-study-mesh-simulation/mesh_framework.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[中国龙模型的三维体网格仿真结果]{\textbf{中国龙（Dragon）模型的三维体网格仿真。}演示了边距离约束与四面体体积约束的协同作用，即使在剧烈拉伸形变下依然保持无条件数值稳定性并迅速恢复原始几何形态。}
+  \label{fig:mesh:dragon}
+\end{figure}

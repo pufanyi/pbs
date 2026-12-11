@@ -1,0 +1,392 @@
+\chapter{案例研究：塑性材料模型*}
+\label{ch:case-study-plastic-material-models}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://changyu.io/}{Chang Yu}（加州大学洛杉矶分校）}}
+
+\medskip
+
+在上一章（\cref{ch:case-study-colliding-elastic-blocks}）中，我们基于 PIC 传递格式实现了一个最简的二维双弹性块碰撞 MPM 仿真器。本章案例研究将在此基础上演示：仅需极少量的增量代码改造，即可将该超弹性 MPM 系统拓展用于模拟复杂的非弹性与塑性材料。
+
+本章涵盖两类极具代表性的塑性材料模型：首先，我们通过“沙块下落撞击球体碰撞体”的仿真演示 \textbf{Drucker-Prager 弹塑性模型}（\cref{sec:ch31-drucker-prager}）；随后，我们通过“双柱体重力坍塌”仿真介绍一种率相关的\textbf{黏塑性材料模型}（\cref{sec:ch31-2d-viscoplastic-bars}）。
+
+\subsection*{基于 Drucker-Prager 模型的沙体仿真}
+
+在沙体颗粒流仿真中，我们首先改用\textbf{泊松圆盘采样}（\cref{sec:ch27-material-particles}）来初始化物质粒子分布，以有效消除均匀网格采样的走样伪影与结构化噪声，使颗粒流呈现出更加自然真实的物理形态。
+
+沙体采用 \textbf{Drucker-Prager 弹塑性}本构模型（\cref{sec:ch31-drucker-prager}）~\cite{klar2016drucker}进行建模，以准确刻画不可恢复的塑性流动与颗粒间的内摩擦效应——这两者正是颗粒材料力学行为的核心特征。同时，我们在计算域中央布置一个由\textbf{有符号距离函数}（SDF）表示的\textbf{静态球体碰撞体}（\cref{sec:ch31-sphere-sdf}），使下落的沙粒在球体表面产生真实的无穿透碰撞与库仑摩擦交互；并将原有的 PIC 格式升级为 \textbf{APIC 传递格式}（\cref{sec:ch31-apic-transfer}），以显著降低数值耗散并提升运动精度。
+
+\subsection*{黏塑性材料模型}
+
+此外，我们在\cref{sec:ch31-2d-viscoplastic-bars}（由康奈尔大学 \href{https://zzigak.github.io}{Žiga Kovačič} 撰稿）中还将演示一种\textbf{黏塑性}（viscoplastic）材料模型，在传统塑性理论中进一步引入应变率相关（rate-dependent）响应，适用于模拟牙膏、黏土或高黏度非牛顿流体等抵抗形变能力随加载速率显著增强的材料。
+
+本章完整的可执行 Python 项目代码位于仓库 \url{https://github.com/phys-sim-book/solid-sim-tutorial} 下的 \texttt{11\_mpm\_plastic} 目录中。
+
+\section{Drucker-Prager 弹塑性}
+\label{sec:ch31-drucker-prager}
+
+\term{Drucker-Prager 塑性模型}{Drucker-Prager plasticity model}广泛应用于沙土、岩土等颗粒材料的数值仿真。它通过引入\term{内摩擦角}{friction angle}推广了经典的 von Mises 屈服模型，用以刻画材料所能承受的最大剪应力与正应力（静水压力）之间的比例关系。从微观物理机制看，这对应于颗粒之间的类库仑摩擦定律：当剪应力超过由当前围压决定的摩擦上限时，颗粒间便发生相对滑移屈服；而在受拉膨胀状态下颗粒彼此分离，无法承受拉应力。
+
+在主应力空间中，Drucker-Prager 屈服面呈一个以静水压力轴为对称轴的\textbf{圆锥面}（cone），在返回映射中需要区分以下三种情形分别处理：
+\begin{itemize}
+  \item \textbf{情形 I（纯弹性，Elastic）}：试探应力严格位于屈服圆锥内部，不发生塑性流动；
+  \item \textbf{情形 II（体积膨胀，Expansion）}：试探应力对应于材料整体体积膨胀的状态（对数应变的迹为正），无黏聚颗粒材料对此不提供任何抗拉阻力——应直接投影至圆锥顶点（零应力状态）；
+  \item \textbf{情形 III（剪切屈服，Shearing）}：材料处于受压状态（迹为负），但试探剪应力超出了圆锥侧面，须沿偏应力径向投影回圆锥表面。
+\end{itemize}
+
+与上一章的超弹性 StVK 模型一脉相承，该塑性模型同样最适合借助形变梯度的奇异值分解（SVD）在\textbf{对数应变（Hencky 应变）}空间中简洁地实现。
+
+\begin{example}[对数应变表述下的 Drucker-Prager 屈服准则]
+  \label{exp:lec27:drucker_prager_yield_criterion}
+  对试探形变梯度作奇异值分解 $\mF_{\mathrm{tr}} = \mU \mSigma \mV\T$，定义（含可选体积修正因子 $J_{\mathrm{vol}}$，见下文\cref{exp:lec30:drucker_prager_projection}）的\textbf{对数应变}为：
+  \[
+    \tensor{\epsilon} = \log(\mSigma) + \frac{1}{d} \log(J_{\mathrm{vol}})\, \mI,
+  \]
+  其中 $d$ 为空间维数。提取其迹为零的偏应变部分（deviatoric part）：
+  \[
+    \hat{\tensor{\epsilon}} = \tensor{\epsilon} - \frac{1}{d} \tr(\tensor{\epsilon})\, \mI.
+  \]
+  计算离散塑性乘子（plastic multiplier）：
+  \[
+    \Delta \gamma = \norm{\hat{\tensor{\epsilon}}} + \frac{d\lambda + 2\mu}{2\mu}\, \tr(\tensor{\epsilon})\, \alpha.
+  \]
+  其中 $\alpha = \sqrt{\dfrac{2}{3}} \dfrac{2\sin\phi}{3 - \sin\phi}$ 为由材料内摩擦角 $\phi$ 导出的 Drucker-Prager 摩擦系数，$\mu, \lambda$ 为拉梅参数。
+
+  随后按三种情形执行返回映射：
+  \begin{itemize}
+    \item 若 $\tr(\tensor{\epsilon}) > 0$（\textbf{情形 II}，受拉膨胀），直接投影至圆锥顶点：令 $\tensor{\epsilon}^{n+1} = \vzero$；
+    \item 若 $\tr(\tensor{\epsilon}) \le 0$ 且 $\Delta \gamma \le 0$（\textbf{情形 I}，位于圆锥内部），不发生塑性修正：令 $\tensor{\epsilon}^{n+1} = \tensor{\epsilon}$；
+    \item 其余情况（\textbf{情形 III}，受压剪切超出圆锥面），沿等体积偏量方向投影回圆锥侧面：
+      \[
+        \tensor{\epsilon}^{n+1} = \tensor{\epsilon} - \frac{\Delta \gamma}{\norm{\hat{\tensor{\epsilon}}}}\, \hat{\tensor{\epsilon}}.
+      \]
+  \end{itemize}
+  最后取指数恢复更新后的弹性主伸长：
+  \[
+    \mSigma_{\mathrm{E}}^{n+1} = \exp\bigl(\tensor{\epsilon}^{n+1}\bigr),
+  \]
+  并重构修正后的弹性形变梯度（当 $\tensor{\epsilon}^{n+1}$ 以向量表示对角元时写作 $\diag(\mSigma_{\mathrm{E}}^{n+1})$）：
+  \[
+    \mF_{\mathrm{E}}^{n+1} = \mU \diag\bigl(\mSigma_{\mathrm{E}}^{n+1}\bigr) \mV\T.
+  \]
+\end{example}
+
+\begin{example}[带体积修正的 Drucker-Prager 塑性模型]
+  \label{exp:lec30:drucker_prager_projection}
+  在沙土等松散颗粒材料的仿真中，若对上述圆锥顶点投影不加修正，往往会出现显著的\textbf{非物理体积膨胀累积}（non-physical volume gain）。原因在于：标准 Drucker-Prager 返回映射在颗粒受拉膨胀（$\tr(\tensor{\epsilon}) > 0$）时直接将弹性应变置零（投影至无应力的圆锥顶点 $\mF_{\mathrm{E}}^{n+1} = \mI$），这相当于在算法上将飞散膨胀后的稀疏体积“永久锁定”成了粒子新的无应力静止体积！
+
+  一旦某颗粒子先经历了飞溅弹性膨胀并被塑性投影置零，此后当沙粒重新落回地面受压聚集时，算法会在膨胀后的虚假静止体积基础上过早地产生本不该存在的弹性抗压排斥力，导致沙堆整体异常蓬松、体积持续虚增。
+
+  为了消除这一伪影，我们遵循 Tampubolon 等人~\cite{tampubolon2017multi}提出的体积修正方案：为每颗粒子额外引入一个标量累加器 $v_{\mathrm{vol}}$，专门追踪历次塑性返回映射所抹除的\textbf{对数体积变化量}：
+  \[
+    v_{\mathrm{vol}}^{n+1} = v_{\mathrm{vol}}^n - \log \det \mF_{\mathrm{E}}^{n+1} + \log \det \mF_{\mathrm{trial}}.
+  \]
+  在下一步执行返回映射之前，先将该累积对数体积补偿回试探对数应变中（对应上例中的 $\log J_{\mathrm{vol}} = v_{\mathrm{vol}}$）：
+  \[
+    \tensor{\epsilon}_{\mathrm{corrected}} = \tensor{\epsilon}_{\mathrm{trial}} + \frac{v_{\mathrm{vol}}}{d} \mI,
+  \]
+  其中 $d$ 为空间维数。这一机制使得后续受压过程能够先自然地\textbf{抵消先前飞散积累的空隙体积增量}，直至沙粒重新压实回真实静止密度后才开始产生弹性抗压应力。在下方代码中，粒子标量场 \texttt{diff\_log\_J} 即承担这一对数行列式差值累加器 $v_{\mathrm{vol}}$ 的角色。
+\end{example}
+
+结合体积修正的 Drucker-Prager 返回映射函数在 Taichi 中的具体实现如下：
+
+\begin{lstlisting}[language=Python,caption={Drucker-Prager 弹塑性返回映射（\texttt{simulator.py}）},label={imp:lec30:drucker_prager}]
+@ti.func
+def Drucker_Prager_return_mapping(F, diff_log_J):
+    dim = ti.static(F.n)
+    sin_phi = ti.sin(friction_angle_in_degrees/ 180.0 * ti.math.pi)
+    friction_alpha = ti.sqrt(2.0 / 3.0) * 2.0 * sin_phi / (3.0 - sin_phi)
+    U, sig_diag, V = ti.svd(F)
+    sig = ti.Vector([ti.max(sig_diag[i,i], 0.05) for i in ti.static(range(dim))])
+    epsilon = ti.log(sig)
+    epsilon += diff_log_J / dim # volume correction treatment
+    trace_epsilon = epsilon.sum()
+    shifted_trace = trace_epsilon
+    if shifted_trace >= 0:
+        for d in ti.static(range(dim)):
+            epsilon[d] = 0.
+    else:
+        epsilon_hat = epsilon - (trace_epsilon / dim)
+        epsilon_hat_norm = ti.sqrt(epsilon_hat.dot(epsilon_hat)+1e-8)
+        delta_gamma = epsilon_hat_norm + (dim * lam + 2. * mu) / (2. * mu) * (shifted_trace) * friction_alpha
+        epsilon -= (ti.max(delta_gamma, 0) / epsilon_hat_norm) * epsilon_hat
+    sig_out = ti.exp(epsilon)
+    for d in ti.static(range(dim)):
+        sig_diag[d,d] = sig_out[d]
+    return U @ sig_diag @ V.transpose()
+\end{lstlisting}
+
+该返回映射在每步的粒子状态更新核函数中调用，并同步更新每颗粒子的对数体积补偿项 \texttt{diff\_log\_J}：
+
+\begin{lstlisting}[language=Python,caption={含返回映射与体积修正的粒子状态更新（\texttt{simulator.py}）},label={imp:lec30:particle_update}]
+@ti.kernel
+def update_particle_state():
+    for p in range(N_particles):
+        # trial elastic deformation gradient
+        F_tr = F[p]
+        # apply return mapping to correct the trial elastic state, projecting the stress induced by F_tr
+        # back onto the yield surface, following the direction specified by the plastic flow rule.
+        new_F = Drucker_Prager_return_mapping(F_tr, diff_log_J[p])
+        # track the volume change incurred by return mapping to correct volume, following https://dl.acm.org/doi/10.1145/3072959.3073651 sec 4.3.4
+        diff_log_J[p] += -ti.log(new_F.determinant()) + ti.log(F_tr.determinant()) 
+        F[p] = new_F
+        # advection
+        x[p] += dt * v[p]
+\end{lstlisting}
+
+\section{基于有符号距离函数的球体碰撞体}
+\label{sec:ch31-sphere-sdf}
+
+在前文\cref{sec:ch07-signed-distances}中，我们曾介绍过固体几何的\textbf{解析参数化表示}——利用空间坐标的闭合数学表达式定义球体、长方体与半空间等规则几何体，其中最具通用性的数学抽象便是\textbf{有符号距离函数}（SDF）：它在空间任意点处返回到障碍物表面的有符号距离，负值代表位于物体内部，正值代表位于外部，零值则精确落在物体表面上。
+
+这一工具可以极其自然地迁移至 MPM 仿真框架中的\textbf{网格级碰撞检测与摩擦边界条件施加}（参见\cref{sec:ch29-grid-bc}）。
+
+\subsection{用解析有符号距离函数表示碰撞体}
+\label{subsec:ch31-analytic-sdf}
+
+考虑一个圆心位于 $\vect{c} = (c_x, c_y)$、半径为 $r$ 的\textbf{二维球体}（圆盘），其有符号距离函数定义为：
+\[
+  \phi(\vx) = \norm{\vx - \vect{c}} - r.
+\]
+\begin{itemize}
+  \item 若 $\phi(\vx) < 0$，则点 $\vx$ 位于球体\textbf{内部}；
+  \item 若 $\phi(\vx) = 0$，则点 $\vx$ 恰好位于球体\textbf{表面}；
+  \item 若 $\phi(\vx) > 0$，则点 $\vx$ 位于球体\textbf{外部}。
+\end{itemize}
+借助这一定义，只需在网格更新核函数中遍历各个有效背景网格节点 $\vx_{\vect{i}}$ 并评估 $\phi(\vx_{\vect{i}})$，即可在整个计算域内统一施加球体表面的无穿透与库仑摩擦速度修正（代码中额外为球体半径外扩了一个网格间距 \texttt{dx} 以补偿网格核支集穿透）：
+
+\begin{lstlisting}[language=Python,caption={带摩擦接触的球体 SDF 碰撞体（\texttt{simulator.py}）},label={imp:lec30:sphere_sdf}]
+# a sphere SDF as boundary condition
+sphere_center = ti.Vector([0.5, 0.5])
+sphere_radius = 0.05 + dx # add a dx-gap to avoid penetration
+if (x_i - sphere_center).norm() < sphere_radius:
+    normal = (x_i - sphere_center).normalized()
+    diff_vel = -grid_v[i, j]
+    dotnv = normal.dot(diff_vel)
+    dotnv_frac = dotnv * (1.0 - sdf_friction)
+    grid_v[i, j] += diff_vel * sdf_friction + normal * dotnv_frac
+\end{lstlisting}
+
+\section{仿射网格粒子法（APIC）传递}
+\label{sec:ch31-apic-transfer}
+
+我们在\cref{sec:ch30-simulation-setup}粒子数据场定义的基础上新增两项粒子属性：一是用于 APIC 传递格式的 $2 \times 2$ 局部仿射速度矩阵场 $\mC_p$（\texttt{C}），二是\cref{sec:ch31-drucker-prager}用于塑性体积修正的标量场 \texttt{diff\_log\_J}。
+
+在粒子到网格（P2G）传递阶段，我们改用 \textbf{APIC 动量传递公式}（\cref{exp:lec26:apic}）：不再仅传递粒子的平动速度，而是同时计入局部仿射速度场 $\mC_p$ 对偏移位置的速度修正：
+
+\begin{lstlisting}[language=Python,caption={APIC 粒子到网格（P2G）仿射动量传递（\texttt{simulator.py}）},label={imp:lec30:apic_p2g}]
+grid_v[base + offset] += weight * m[p] * (v[p] + C[p] @ dpos) # momentum Transfer, APIC formulation
+\end{lstlisting}
+
+其中 \texttt{dpos} 表示从当前粒子位置指向目标网格节点的空间偏移向量 $\vx_{\vect{i}} - \vx_p$。
+
+在随后的网格到粒子（G2P）传递阶段，我们从背景网格同时收集更新后的平动速度以及\textbf{局部仿射速度矩阵 $\mC_p$}。仿射矩阵由邻近网格节点速度与位置偏移向量的加权外积除以二阶矩常数 $D$ 重构得到，从而使每颗粒子得以保留局部旋转与剪切速度梯度（并可直接通过 $\mF_p \leftarrow (\mI + \dt\, \mC_p)\mF_p$ 更新试探形变梯度），相比纯 PIC 格式大幅降低了数值耗散：
+
+\begin{lstlisting}[language=Python,caption={APIC 网格到粒子（G2P）仿射矩阵重构（\texttt{simulator.py}）},label={imp:lec30:apic_g2p}]
+new_C += weight * grid_v[base + offset].outer_product(dpos) / D
+\end{lstlisting}
+
+如\cref{exp:lec26:apic}所导出，当采用二次 B 样条插值核时，二阶矩矩阵 $\mat{D}_p = D \mI$ 中的标量因子 $D$ 为全局常数：
+
+\begin{lstlisting}[language=Python,caption={APIC 中二次 B 样条对应的二阶矩常数 $D$（\texttt{simulator.py}）},label={imp:lec30:D_def}]
+D = (1./4.) * dx * dx # constant D for Quadratic B-spline used for APIC
+\end{lstlisting}
+
+结合泊松圆盘采样、APIC 传递、Drucker-Prager 塑性体积修正与球体 SDF 摩擦碰撞体后的完整二维沙体下落仿真结果如\cref{fig:lec30:mpm_sand_simulation_result} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.98\textwidth]{ch31/mpm_sand_simulation_result.png}
+  \caption[二维沙块下落撞击静态球体碰撞体的时间序列仿真结果]{\textbf{二维沙块下落撞击静态球体碰撞体的时间序列仿真结果。}沙块在重力作用下下落并撞击中央静态红色球体碰撞体，撞击后发生不可逆塑性屈服、散裂飞溅并在底部堆积，清晰展示了颗粒材料的流动特性与摩擦边界响应。}
+  \label{fig:lec30:mpm_sand_simulation_result}
+\end{figure}
+
+\section{二维黏塑性柱体*}
+\label{sec:ch31-2d-viscoplastic-bars}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本节原作者：\href{https://zzigak.github.io}{Žiga Kovačič}（康奈尔大学）}}
+
+\medskip
+
+本节介绍如何在对数应变 St. Venant-Kirchhoff（StVK）弹性本构之上实现一种\term{黏塑性}{viscoplastic}材料模型。黏塑性模型通过在传统塑性理论中引入\textbf{率相关行为}（rate-dependent behavior），使材料抵抗永久塑性形变的能力取决于其发生形变的快慢，非常适合模拟牙膏、软黏土或高黏度非牛顿流体等介于固体与流体之间的材料。
+
+与上文率无关（rate-independent）的标准弹塑性模型不同，黏塑性材料的\textbf{有效屈服应力随塑性应变率的增大而升高}：在缓慢加载下，材料较容易屈服流动；而在快速剧烈加载下，黏性阻力会显著提高材料的表观抗剪强度——这正是高黏度类流体材料的典型力学特征。
+
+\subsection{St. Venant-Kirchhoff 弹性模型}
+\label{subsec:ch31-stvk-model}
+
+该黏塑性模型建立在\textbf{对数（Hencky）应变空间}表述的 \textbf{St. Venant-Kirchhoff（StVK）}弹性模型之上，利用形变梯度的奇异值分解计算弹性应力。
+
+给定形变梯度 $\mF$ 及其奇异值分解 $\mF = \mU \mSigma \mV\T$，\textbf{对数应变}定义为：
+\[
+  \tensor{\epsilon} = \log(\mSigma).
+\]
+其\textbf{偏对数应变}（deviatoric log strain）定义为：
+\[
+  \hat{\tensor{\epsilon}} = \tensor{\epsilon} - \frac{1}{d}\tr(\tensor{\epsilon})\, \mI,
+\]
+其中 $d$ 为空间维数，在二维情形下对数应变的迹为 $\tr(\tensor{\epsilon}) = \epsilon_0 + \epsilon_1$。从几何直觉上看，求偏量操作剔除了对数应变中的\textbf{纯体积变化}分量，仅保留描述畸变的\textbf{形状变化}分量：由于 $\tr(\tensor{\epsilon}) = \log(\det \mF)$ 度量了总对数体积比，各向同性项 $\frac{1}{d}\tr(\tensor{\epsilon})\mI$ 代表材料在所有方向上的等比例膨胀或压缩；减去该各向同性分量后得到的无迹张量 $\hat{\tensor{\epsilon}}$ 便纯粹刻画微元\textbf{形状}的扭曲而不涉及\textbf{体积}增减。
+
+在主轴标架下，StVK 对数应变模型的\textbf{偏应力}（基尔霍夫偏应力）与偏对数应变成正比：
+\[
+  \hat{\vect{s}} = 2\mu \hat{\tensor{\epsilon}},
+\]
+其中 $\mu$ 为剪切模量。在主伸长空间完成应力计算与塑性修正后，再利用奇异值分解的正交基底 $\mU, \mV$ 旋转回物理空间即可。
+
+\subsection{率相关塑性模型}
+\label{subsec:ch31-rate-dependent-plasticity}
+
+与前文的 von Mises 及 Drucker-Prager 模型类似，黏塑性模型同样借助形变梯度的 SVD 在\textbf{对数应变空间}中表述；核心区别在于屈服条件中包含了依赖于塑性应变率的黏性强化项。
+
+\textbf{屈服函数}检验偏应力范数是否超出率相关屈服应力：
+\[
+  y = \norm{\hat{\vect{s}}} - \sqrt{\frac{2}{3}}\, \sigma_y(\dot{\epsilon}_p),
+\]
+其中动态屈服应力 $\sigma_y(\dot{\epsilon}_p)$ 随等效塑性应变率 $\dot{\epsilon}_p$ 线性增长（Bingham / Perzyna 型黏塑性）：
+\[
+  \sigma_y(\dot{\epsilon}_p) = \sigma_0 + \eta_p \abs{\dot{\epsilon}_p}.
+\]
+这里 $\sigma_0$ 为静态屈服应力（static yield stress），$\eta_p$ 为\term{塑性黏度系数}{plastic viscosity coefficient}。
+
+\subsection{黏塑性返回映射}
+\label{subsec:ch31-viscoplastic-return-mapping}
+
+当静态超应力判定函数 $y_{\mathrm{trial}} = \norm{\hat{\vect{s}}_{\mathrm{trial}}} - \sqrt{\frac{2}{3}}\,\sigma_0 > 0$ 时，材料发生黏塑性屈服并进入返回映射。离散时间步 $\dt$ 内的黏性阻力通过如下依赖于塑性黏度与时间步长的\textbf{分母阻尼因子}自然地耦合进径向返回公式中：
+\[
+  \mathrm{denom} = 1 + \frac{\eta_p}{2 \hat{\mu} \dt},
+\]
+其中 $\hat{\mu} = \mu \dfrac{b_{\mathrm{trial}}}{2}$（二维中 $b_{\mathrm{trial}} = \sigma_0^2 + \sigma_1^2$ 为试探左柯西-格林形变张量的迹，即主伸长平方和）是基于试探构型修正的有效剪切模量。
+
+由此，更新后的偏应力大小按下式缩减（记试探超应力为 $y = \norm{\hat{\vect{s}}_{\mathrm{trial}}} - \sqrt{2/3}\,\sigma_0$）：
+\[
+  \norm{\hat{\vect{s}}^{n+1}} = \norm{\hat{\vect{s}}_{\mathrm{trial}}} - \frac{y}{\mathrm{denom}}.
+\]
+容易看出：当塑性黏度 $\eta_p = 0$ 时，$\mathrm{denom} = 1$，上式退化为率无关的瞬时径向返回 $\norm{\hat{\vect{s}}^{n+1}} = \sqrt{2/3}\,\sigma_0$；而当 $\eta_p > 0$ 或变形时间尺度 $\dt$ 很小时，$\mathrm{denom} > 1$ 按黏性阻尼比例削减了单步应力松弛幅度，使应力允许暂时高于静态屈服面，从而对快速形变施加更强的黏性抵抗。
+
+基于 SVD 与对数应变的二维黏塑性返回映射 Taichi 实现如下：
+
+\begin{lstlisting}[language=Python,caption={基于 StVK 对数应变的二维黏塑性返回映射（\texttt{simulator.py}）}]
+@ti.func
+def viscoplastic_return_mapping_stvk_2d(F_trial, mu_p, lam_p, yield_stress_p, plastic_viscosity_p, dt_val):
+    U, sig, V = ti.svd(F_trial)
+    sig0 = ti.max(sig[0, 0], 0.01)
+    sig1 = ti.max(sig[1, 1], 0.01)
+    
+    epsilon = ti.Vector([ti.log(sig0), ti.log(sig1)])
+    trace_epsilon = epsilon[0] + epsilon[1]
+    epsilon_hat = epsilon - ti.Vector([trace_epsilon / 2.0, trace_epsilon / 2.0])
+    
+    s_trial = 2.0 * mu_p * epsilon_hat
+    s_trial_norm = s_trial.norm()
+    y = s_trial_norm - ti.sqrt(2.0 / 3.0) * yield_stress_p
+    
+    F_result = F_trial
+    if y > 0:
+        b_trial = sig0 * sig0 + sig1 * sig1
+        mu_hat = mu_p * b_trial / 2.0
+        denom = 1.0 + plastic_viscosity_p / (2.0 * mu_hat * dt_val)
+        s_new_norm = s_trial_norm - y / denom
+        s_scale = s_new_norm / s_trial_norm if s_trial_norm > 1e-10 else 1.0
+        s_new = s_scale * s_trial
+        epsilon_new = 1.0 / (2.0 * mu_p) * s_new + ti.Vector([trace_epsilon / 2.0, trace_epsilon / 2.0])
+        sig_elastic = ti.Matrix([[ti.exp(epsilon_new[0]), 0.0], [0.0, ti.exp(epsilon_new[1])]])
+        F_result = U @ sig_elastic @ V.transpose()
+    
+    return F_result
+\end{lstlisting}
+
+该函数由试探形变梯度的 SVD 计算对数应变并提取偏应变分量，检验静态屈服条件；若发生屈服，则按黏性分母因子缓和偏应力回缩量，加回体积对数应变后取指数，最后重构出修正后的弹性形变梯度。
+
+\subsection{双柱体仿真设置}
+\label{subsec:ch31-two-bar-setup}
+
+为了直观对比静态屈服应力与塑性黏度对黏塑性动力学行为的影响，场景中并排初始化了两根几何尺寸相同但材料参数迥异的竖直柱体（场景布局见\cref{fig:viscoplastic:bars}）：
+
+\begin{lstlisting}[language=Python,caption={两根黏塑性柱体的材料参数配置（\texttt{simulator.py}）}]
+# Material parameters for viscoplastic bars
+E_toothpaste = 350.0
+mu_toothpaste = E_toothpaste / (2 * (1 + nu))
+lam_toothpaste = E_toothpaste * nu / ((1 + nu) * (1 - 2 * nu))
+
+# Bar 1 (Left): Higher yield stress and viscosity - stiffer, more resistant
+bar1_yield_stress = 1000.0
+bar1_plastic_viscosity = 500.0
+
+# Bar 2 (Right): Lower yield stress and viscosity - softer, more fluid-like
+bar2_yield_stress = 100.0
+bar2_plastic_viscosity = 50.0
+\end{lstlisting}
+
+在多材料仿真器中，黏塑性材料通过材质标记 \texttt{material[p] == 3} 区分，并在粒子状态更新阶段调用上述返回映射：
+
+\begin{lstlisting}[language=Python,caption={粒子更新中按材质调用黏塑性返回映射（\texttt{simulator.py}）}]
+if material[p] == 3:
+    F[p] = viscoplastic_return_mapping_stvk_2d(
+        F_trial, mu_toothpaste, lam_toothpaste, yield_stress[p], plastic_viscosity[p], dt
+    )
+\end{lstlisting}
+
+随着仿真在重力场下推进，率相关效应清晰显现：快速坍塌形变受到黏性项的强烈阻滞，而缓慢蠕变流动则能持续进行。
+
+黏塑性材料的应力计算同样采用对数应变空间下的 StVK 表述：
+
+\begin{lstlisting}[language=Python,caption={对数应变空间下的二维 StVK 应力计算（\texttt{simulator.py}）}]
+@ti.func
+def stvk_stress_2d(F_elastic, U, V, sig, mu_p, lam_p):
+    sig0 = ti.max(sig[0, 0], 0.01)
+    sig1 = ti.max(sig[1, 1], 0.01)
+    epsilon = ti.Vector([ti.log(sig0), ti.log(sig1)])
+    log_sig_sum = ti.log(sig0) + ti.log(sig1)
+    ONE = ti.Vector([1.0, 1.0])
+    tau = 2.0 * mu_p * epsilon + lam_p * log_sig_sum * ONE
+    tau_mat = ti.Matrix([[tau[0], 0.0], [0.0, tau[1]]])
+    return U @ tau_mat @ V.transpose() @ F_elastic.transpose()
+\end{lstlisting}
+
+该函数在 Hencky 对数应变空间内利用 StVK 模型由弹性形变梯度计算应力张量（代码中直接返回了用于内力传递梯度内积的应力项，同时计入了偏应变项 $2\mu \tensor{\epsilon}$ 与体积应变项 $\lambda \tr(\tensor{\epsilon})\mI$）。
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.86\textwidth}{!}{\input{figures/ch31/visco_plastic.tikz}}
+  \caption[具有不同材料参数的两根黏塑性柱体场景示意]{\textbf{具有不同材料参数的两根黏塑性柱体场景示意。}柱体 1（左）具有较高的屈服应力与塑性黏度，表现为更硬、抗变形更强的膏体；柱体 2（右）屈服应力与塑性黏度较低，更软且更接近黏性流体。}
+  \label{fig:viscoplastic:bars}
+\end{figure}
+
+\subsection{仿真结果}
+\label{subsec:ch31-viscoplastic-results}
+
+完整的黏塑性仿真通过基于 StVK 的率相关返回映射展现了逼真的黏塑性坍塌动力学行为，清晰揭示了屈服应力与塑性黏度参数对宏观形变演化的控制作用（见\cref{fig:viscoplastic:simulation}）。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{ch31/viscoplastic_filmstrip.png}
+
+  \vspace{0.6em}
+
+  \begin{minipage}{0.92\textwidth}
+    \centering
+    \begin{tabular}{@{}m{1.55cm}@{\hspace{0.8em}}m{0.72\textwidth}@{}}
+      \qrcode[height=1.45cm]{https://phys-sim-book.github.io/material-point-method/case-study-plastic-material-models/2d_viscoplastic_bars.html} &
+      {\footnotesize\color{AcademicMuted}原书页面提供了实时动态 GIF 演示；电子版可直接\href{https://phys-sim-book.github.io/material-point-method/case-study-plastic-material-models/2d_viscoplastic_bars.html}{\underline{点击此处查看在线动图}}，纸质阅读可扫描左侧二维码跳转。}
+    \end{tabular}
+  \end{minipage}
+
+  \caption[两根黏塑性柱体在重力作用下的坍塌时间演化]{\textbf{两根黏塑性柱体在重力作用下的坍塌时间演化。}在 $3.0\ \mathrm{s}$ 移除约束壁面后，两根黏塑性柱体在重力作用下开始坍塌：柱体 1（左，高屈服应力与高塑性黏度）能够更好地维持直立轮廓且形变缓慢；柱体 2（右，低屈服应力与低塑性黏度）则迅速软化坍塌并向两侧摊开流动，直观展现了黏塑性材料的率相关力学特性。}
+  \label{fig:viscoplastic:simulation}
+\end{figure}
+
+从仿真演化过程中可以清晰观察到以下对比现象：
+\begin{itemize}
+  \item \textbf{柱体 1（左侧）}：由于具有较高的静态屈服应力（$1000.0$）与塑性黏度（$500.0$），其下沉与侧向弯曲过程显著更慢，并在长时间内保持了大部分竖直几何轮廓，表现出偏硬、更接近固体的黏塑性特征；
+  \item \textbf{柱体 2（右侧）}：由于静态屈服应力（$100.0$）与塑性黏度（$50.0$）均低一个量级，在相同重力载荷下迅速屈服坍塌并在摩擦地面上大幅横向铺展，表现出更接近高黏度流体的流动特征。
+\end{itemize}
+这一鲜明对比凸显了黏塑性材料的率相关本质：在相同外载条件下，高塑性黏度材料对快速剧烈形变施加更强的黏性阻尼力，而低塑性黏度材料则更容易发生快速塑性流动。
+
+\section{小结}
+\label{sec:ch31-summary}
+
+本章在\cref{ch:case-study-colliding-elastic-blocks}超弹性 MPM 框架的基础上引入了两类核心非弹性本构模型——针对颗粒材料的 \textbf{Drucker-Prager 弹塑性模型}与针对率相关材料的\textbf{黏塑性模型}——成功实现了多种复杂塑性材料的大形变仿真：
+\begin{itemize}
+  \item 在二维沙体碰撞仿真中，我们综合运用了\textbf{泊松圆盘采样}、\textbf{APIC 仿射传递}、\textbf{带对数体积修正的 Drucker-Prager 返回映射}以及\textbf{基于 SDF 的摩擦球体碰撞体}。其中 APIC 通过捕捉局部仿射速度场在保持稳定性的同时大幅降低了数值耗散；Drucker-Prager 模型结合体积补偿准确复现了围压相关的颗粒屈服与飞溅堆积；解析球体 SDF 则提供了光滑稳健的碰撞与摩擦边界约束。
+  \item 在二维双柱体坍塌仿真中，黏塑性模型通过使有效屈服应力随塑性应变率动态增强，将传统率无关塑性自然推广至率相关流变范畴，从而能够逼真地模拟牙膏、软泥及高黏度流体等随加载速率呈现不同抗变形能力的材料。
+\end{itemize}
+上述理论模块与代码实现共同展示了物质点法（MPM）在统一模拟弹性体、颗粒流与黏塑性流变材料极端大形变问题上的独特优势与高度灵活性。

@@ -1,0 +1,314 @@
+\chapter{基于位置的动力学框架}
+\label{ch:position-based-dynamics}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://zzigak.github.io}{Žiga Kovačič}（康奈尔大学）}}
+
+\medskip
+
+本章介绍\term{基于位置的动力学}{Position-Based Dynamics, PBD}。在物理仿真领域中，存在着若干种主导范式，每种范式都在不同的抽象层次上描述物体的运动。
+
+最经典的方法是\term{基于力的范式}{force-based paradigm}，它直接对牛顿第二定律进行建模。在基于力的框架下，系统首先累加内力与外力以确定粒子的加速度，随后通过数值时间积分求出新的速度与位置。尽管这类方法具有很高的物理精度，但由于往往需要求解大规模非线性方程组，其计算开销可能十分高昂。
+
+基于位置的方法则完全绕过了速度与加速度中间层，直接在粒子的位置层面上开展计算。其核心思想是通过一组几何约束来刻画系统的力学行为：仿真主循环首先根据每个粒子的当前速度预测其新位置，随后由一个迭代求解器直接调整这些预测位置，以确保所有几何约束均得到满足。这一\term{约束投影}{constraint projection}过程取代了对力的显式积分，能够带来极高的计算效率与视觉上自然可信的仿真效果，使 PBD 成为经典动力学框架之外一种极具竞争力的替代方案。
+
+本章内容深受~\cite{bender2017survey} 与~\cite{macklin2013position} 关于 PBD 的精彩讲义启发。
+
+\section{预备知识}
+\label{sec:ch32-preliminaries}
+
+为了充分理解 PBD 方法的思想脉络，我们首先需要回顾启发了该方法的经典拉格朗日动力学表述。对于一个由 $N$ 个粒子组成的动力学系统，其状态由各粒子的质量 $m_i$、位置 $\vp_i \in \R^3$ 以及速度 $\vv_i \in \R^3$ 描述。该系统的时间演化由牛顿第二定律导出的一对一阶常微分方程控制：
+\begin{equation}
+  \label{eq:lagrangian:particle_motion}
+  \dot{\vv}_i = \frac{1}{m_i} \vf_i,
+\end{equation}
+\begin{equation}
+  \label{eq:lagrangian:particle_kinematic}
+  \dot{\vp}_i = \vv_i,
+\end{equation}
+其中 $\vf_i$ 表示作用在粒子 $i$ 上的合力。
+
+刚体则需要额外的状态量来描述其旋转运动：\term{姿态四元数}{orientation quaternion} $\vq_i \in \mathbb{H}$、\term{角速度}{angular velocity} $\vect{\omega}_i \in \R^3$ 以及\term{惯性张量}{inertia tensor} $\mI_i \in \R^{3 \times 3}$。其旋转演化由牛顿-欧拉方程（Newton-Euler equations）刻画：
+\begin{equation}
+  \label{eq:lagrangian:rigid_body_motion}
+  \dot{\vect{\omega}}_i = \mI_i\inv \Bigl( \vect{\tau}_i - \bigl( \vect{\omega}_i \times (\mI_i \vect{\omega}_i) \bigr) \Bigr),
+\end{equation}
+\begin{equation}
+  \label{eq:lagrangian:rigid_body_kinematic}
+  \dot{\vq}_i = \frac{1}{2} \hat{\vect{\omega}}_i \vq_i,
+\end{equation}
+其中 $\vect{\tau}_i$ 为合力矩，$\hat{\vect{\omega}}_i$ 为纯四元数 $[0, \vect{\omega}_i]$。
+
+为了在计算机中仿真上述演化过程，需要使用数值积分器对连续微分方程进行离散。\term{辛欧拉法}{Symplectic Euler method}先更新速度，再利用更新后的新速度来更新位置，从而比标准显式欧拉法具有更好的数值稳定性。对于单个粒子，在时间步长 $\dt$ 下，其更新格式为：
+\begin{equation}
+  \label{eq:lagrangian:symplectic_euler_v}
+  \vv_i(t_0 + \dt) = \vv_i(t_0) + \dt \frac{1}{m_i} \vf_i(t_0),
+\end{equation}
+\begin{equation}
+  \label{eq:lagrangian:symplectic_euler_x}
+  \vp_i(t_0 + \dt) = \vp_i(t_0) + \dt\, \vv_i(t_0 + \dt).
+\end{equation}
+这一时间积分流程同样可以类似地应用于刚体的旋转状态更新。
+
+\begin{remark}[四元数归一化]
+  \label{rem:lagrangian:quaternion_normalization}
+  受数值积分截断误差的影响，姿态四元数 $\vq_i$ 的模长可能会逐渐偏离单位长度。因此，必须在每个时间积分步结束后对四元数重新执行归一化，以维持合法的旋转状态表示。
+\end{remark}
+
+最后，物体间的交互与物理极限可通过\term{完整约束}{holonomic constraints}来建模——这类约束仅依赖于位置与姿态，而不依赖于速度！约束本质上是以方程或不等式形式给出的运动学限制条件，用以约束物体之间的相对运动。其中，\term{等式（双边）约束}{equality / bilateral constraint}具有 $C_j(\vp, \vq) = 0$ 的形式，而\term{不等式（单边）约束}{inequality / unilateral constraint}则写作 $C_j(\vp, \vq) \ge 0$。在经典动力学框架中，人们通过计算约束力并将其叠加至\cref{eq:lagrangian:particle_motion} 的合力 $\vf_i$ 中来满足这些约束；而 PBD 从根本上改变的，正是这一处理约束的核心机制。
+
+\section{核心框架}
+\label{sec:ch32-core-framework}
+
+PBD 框架通过将物理对象离散为 $N$ 个粒子，并利用 $M$ 个几何约束（几何关系）刻画其力学行为来实现物理仿真。其核心思想是将整个系统直接视为粒子与几何约束的集合：在每个时间步中，首先采用显式积分格式预测粒子的试探位置，随后由迭代求解器直接修正这些预测位置，使其满足所有几何约束。我们可以将这一系统形式化定义如下：
+
+\begin{definition}[PBD 系统]
+  \label{def:pbd:system}
+  一个 PBD 系统是由 $N$ 个粒子组成的集合与 $M$ 个约束组成的集合所构成的二元组。
+
+  每个\textbf{粒子} $i \in \{1, \dots, N\}$ 由其位置 $\vp_i \in \R^3$、速度 $\vv_i \in \R^3$ 和质量 $m_i$ 表征。为便于推导与计算，定义\term{质量逆}{inverse mass} $w_i = 1 / m_i$；对于质量无穷大（即静止固定或受运动学控制）的粒子，令 $w_i = 0$。
+
+  系统的动力学行为由\textbf{约束集合}控制。每个约束 $j \in \{1, \dots, M\}$ 由一个作用在包含 $n_j$ 个粒子的子集上的标量值函数 $C_j(\vp_1, \dots, \vp_{n_j})$ 定义。对于\emph{等式}约束，当 $C_j = 0$ 时称约束得到满足；对于\emph{不等式}约束，当 $C_j \ge 0$ 时称约束得到满足。
+\end{definition}
+
+仿真以大小为 $\dt$ 的离散时间步向前推进。PBD 算法的主循环流程如\cref{fig:lec11:pbd_algo} 所示：循环的核心是一个多阶段过程，依次包含速度与位置预测、碰撞约束构造、约束投影求解以及状态更新。
+
+\begin{algorithm}[htbp]
+  \caption{基于位置的动力学（PBD）主算法}
+  \label{fig:lec11:pbd_algo}
+  \For{所有顶点 $i$}{
+    初始化 $\vp_i = \vp_i^0,\ \vv_i = \vv_i^0,\ w_i = 1 / m_i$\;
+  }
+  \While{仿真未结束}{
+    \For{所有顶点 $i$}{
+      $\vv_i \leftarrow \vv_i + \dt\, w_i \vf_{\mathrm{ext}}(\vp_i)$\;
+    }
+    $\mathrm{dampVelocities}(\vv_1, \dots, \vv_N)$\;
+    \For{所有顶点 $i$}{
+      $\hat{\vp}_i \leftarrow \vp_i + \dt\, \vv_i$\;
+    }
+    \For{所有顶点 $i$}{
+      $\mathrm{genCollConstraints}(\vp_i \to \hat{\vp}_i)$\;
+    }
+    \For{$\mathrm{iter} = 1$ \KwTo $\mathrm{solverIterations}$}{
+      $\mathrm{projectConstraints}(C_1, \dots, C_{M + M_{\mathrm{Coll}}}, \hat{\vp}_1, \dots, \hat{\vp}_N)$\;
+    }
+    \For{所有顶点 $i$}{
+      $\vv_i \leftarrow (\hat{\vp}_i - \vp_i) / \dt$\;
+      $\vp_i \leftarrow \hat{\vp}_i$\;
+    }
+    $\mathrm{velocityUpdate}(\vv_1, \dots, \vv_N)$\;
+  }
+\end{algorithm}
+
+注意到由于该算法仿真的是关于时间 $t$ 的二阶动力学系统，在仿真主循环开始之前需要同时给定初始位置与初始速度。上述循环结构保证了粒子的速度能够根据求解器所施加的几何位置修正获得隐式更新，从而产生符合二阶动力学系统规律的物理演化行为。
+
+\section{约束构建}
+\label{sec:ch32-formulation}
+
+上一节所述的仿真主循环依赖约束求解器对预测粒子位置 $\vp$ 进行修正，使其满足系统中定义的所有几何约束。下面我们首先将该问题表述为一个由非线性等式与不等式组成的大型方程组，随后推导求解该系统的核心数学工具——即对约束函数进行局部线性化，并结合类高斯-赛德尔（Gauss-Seidel）迭代格式逐步投影。推导过程将清晰展示如何在兼顾各粒子质量的前提下计算单个约束所对应的位置修正量。
+
+\subsection{问题表述}
+\label{subsec:ch32-problem-formulation}
+
+约束求解器的核心任务是寻找一组位置修正量 $\Delta \vp_i$，将预测位置 $\vp_i$ 移动至新的构型状态 $\vp_i + \Delta \vp_i$，使得全部 $M$ 个约束同时得到满足。若将所有粒子的位置拼接为单个全局状态向量 $\vp = [\vp_1\T, \dots, \vp_N\T]\T \in \R^{3N}$，则该问题归结为求解如下混合等式与不等式系统：
+\begin{equation}
+  \label{eq:solver:system}
+  \begin{aligned}
+    C_1(\vp) &\succ 0, \\
+    C_2(\vp) &\succ 0, \\
+    &\;\;\vdots \\
+    C_M(\vp) &\succ 0,
+  \end{aligned}
+\end{equation}
+其中每个关系符 $\succ$ 视具体约束类型可表示等式（$= 0$）或不等式（$\ge 0$）。直接求解该系统面临严峻挑战：整个问题包含关于 $3N$ 个未知位置分量的 $M$ 个约束条件；当 $M \ge 3N$ 时系统往往是超定的，而当 $M \le 3N$ 时系统则是欠定的。此外，由于约束函数通常涉及距离或角度等几何量，该方程组往往高度非线性。对于实时应用而言，全局联立求解这样一个非线性混合约束系统在计算上是不可行的。
+
+PBD 通过采用局部化的迭代策略巧妙避开了这一复杂性。它并不试图一次性联立求解整个全局系统（如雅可比式全局同步更新或全局非线性牛顿求解），而是效仿求解线性方程组的\term{高斯-赛德尔法}{Gauss-Seidel method}，按顺序逐个处理单个约束：每个约束被独立求解，计算出的位置修正会立即原地写回粒子状态，并在同一次迭代内直接影响后续约束的求解。我们反复遍历所有约束，每次仅针对当前给定的单个约束将相关粒子投影至合法位置。
+
+\section{约束求解器}
+\label{sec:ch32-solver}
+
+PBD 算法的心脏是约束求解器，它通过迭代投影预测粒子位置来满足各类几何约束。由于投影过程必须符合基本的物理合理性——理想情况下，任何内部约束的投影都应当保持系统的总线动量与总角动量守恒——我们采用\term{非线性高斯-赛德尔求解器}{nonlinear Gauss-Seidel solver}。
+
+\subsection{约束投影：动量守恒}
+\label{subsec:ch32-momentum-conservation}
+
+为了使仿真尽可能贴合物理规律，我们要求对于任意内部约束，位置修正步骤不得凭空引入虚假的等效外力（通常称为“幽灵力”，ghost forces）。这一要求等价于保证位置修正所引起的系统总线动量变化与总角动量变化均为零。记粒子 $i$ 的位置修正量为 $\Delta \vp_i$。当位置修正不改变系统的质心位置时，系统的线动量守恒：
+\[
+  \sum_i m_i \Delta \vp_i = \vzero.
+\]
+当位置修正相对于任意公共旋转中心 $\vect{c}$ 不产生净力矩时，系统的角动量守恒：
+\[
+  \sum_i (\vp_i - \vect{c}) \times (m_i \Delta \vp_i) = \vzero.
+\]
+
+\begin{remark}[约束梯度方向]
+  \label{rem:lec31:grad_dir}
+  一个关键洞察在于：如果将拼接后的粒子位置修正向量 $\Delta \vp = [\Delta \vp_1\T, \dots, \Delta \vp_n\T]\T$ 选为平行于约束梯度 $\grad_{\vp} C$（更一般地，按质量逆加权平行于 $\mM\inv \grad_{\vp} C$；注：原书此处笔误写作正交式 $\Delta \vp\T \grad_{\vp} C = 0$，实为刚体运动无穷小位移 $\delta \vp_{\mathrm{rigid}}$ 与内部约束梯度满足正交关系 $\delta \vp_{\mathrm{rigid}}\T \grad_{\vp} C = 0$），即在等质量情形下取
+  \[
+    \Delta \vp \parallel \grad_{\vp} C,
+  \]
+  那么对于绝大多数常见的内部约束（其约束函数本身对刚体平移与刚体旋转保持不变），当各粒子质量相等时（或在不等质量下采用质量逆加权后），系统的线动量与角动量都将自动精确守恒。
+\end{remark}
+
+因此，我们将每个粒子的位置修正方向限定为平行于约束梯度方向。从几何优化角度看，这一选择同样自然合理：约束梯度指向约束函数值增长最快的方向，因此沿梯度的反方向（或相应正负号方向）移动正是消除约束误差最直接的路径。
+
+\subsection{位置修正（一般约束）}
+\label{subsec:ch32-position-correction}
+
+考虑一个涉及 $n$ 个粒子的单个等式约束 $C(\vp_1, \dots, \vp_n) = 0$。给定一组违反了该约束的预测位置 $\vp$（即 $C(\vp) \neq 0$），我们希望寻找修正量 $\Delta \vp$ 使得 $C(\vp + \Delta \vp) = 0$。为使问题易于求解，我们在当前位置 $\vp$ 附近利用一阶泰勒展开对约束函数做局部线性化（对于一般不等式或等式约束 $\succ 0$）：
+\begin{equation}
+  \label{eq:pbd:linearized_constraint}
+  \begin{aligned}
+    C(\vp + \Delta \vp) &= C(\vp) + \grad_{\vp} C(\vp)\T \Delta \vp + \mathcal{O}(\norm{\Delta \vp}^2) \succ 0, \\
+    C(\vp + \Delta \vp) &\approx C(\vp) + \grad_{\vp} C(\vp)\T \Delta \vp \succ 0.
+  \end{aligned}
+\end{equation}
+
+依照前文建立的动量守恒原则，我们将位置修正限制在约束梯度方向上，从而可以用单个未知标量 $\lambda$（扮演\term{拉格朗日乘子}{Lagrange multiplier}的角色）给出粒子 $i$ 的位置修正形式：
+\begin{equation}
+  \label{eq:solver:correction_form}
+  \Delta \vp_i = -\lambda\, w_i\, \grad_{\vp_i} C(\vp),
+\end{equation}
+其中 $w_i = 1 / m_i$ 为质量逆，它保证了质量较轻的粒子会分担更大的位移修正量。式中的负号是一种符号约定，旨在使正的约束违背量所对应的 $\lambda$ 与排斥性恢复力的物理直觉相一致。若将涉及的所有粒子写成紧凑的矩阵-向量形式，则为 $\Delta \vp = -\lambda \mM\inv \grad_{\vp} C$，其中 $\mM$ 为对角质量矩阵。
+
+为了求出标量 $\lambda$，我们将\cref{eq:solver:correction_form} 代回线性化约束（\cref{eq:pbd:linearized_constraint}）。对于等式约束，有：
+\[
+  C(\vp) + \grad_{\vp} C(\vp)\T \bigl(-\lambda \mM\inv \grad_{\vp} C(\vp)\bigr) = 0.
+\]
+解出拉格朗日乘子 $\lambda$ 可得：
+\begin{equation}
+  \label{eq:solver:lambda}
+  \lambda = \frac{C(\vp)}{\sum_{j=1}^{n} w_j \norm{\grad_{\vp_j} C(\vp)}^2}.
+\end{equation}
+确定 $\lambda$ 后，每个粒子的位置修正量 $\Delta \vp_i$ 便随之完全确定。将\cref{eq:solver:lambda} 代入\cref{eq:solver:correction_form}，即可将完整的位置修正写成单一闭式表达式：
+\begin{equation}
+  \label{eq:pbd:final_correction}
+  \Delta \vp_i = -\frac{C(\vp_1, \dots, \vp_n)}{\sum_{j=1}^{n} w_j \norm{\grad_{\vp_j} C}^2} w_i \grad_{\vp_i} C(\vp).
+\end{equation}
+\cref{eq:pbd:final_correction} 是整个 PBD 求解器的基石。它提供了一种直接且计算高效的方法，能够在严格尊重各粒子质量分布的前提下求出满足单个线性化约束所需的位置修正。在单个时间步内，求解器会对每个约束反复执行多次上述投影。值得指出的是，对于沿自身梯度方向本身就是线性的约束（例如最基本的两点间距离约束），上述一阶线性化是精确无误的，因此仅需一步投影即可精确满足该单个约束。
+
+\begin{example}[距离约束]
+  \label{exp:solver:distance_constraint}
+  让我们考察最基础的一类几何约束：\term{距离约束}{distance constraint}，它强制两个粒子 $\vp_1$ 与 $\vp_2$ 之间保持固定的静止间距 $d$。这是建模弹簧抗拉伸特性、布料网格边长保持或物体间刚性连杆时最常用的基本构件。
+
+  距离约束函数定义为当前距离与目标静止距离 $d$ 之差：
+  \[
+    C(\vp_1, \vp_2) = \norm{\vp_1 - \vp_2} - d.
+  \]
+  该函数直接度量了需要消除的长度误差。直接套用\cref{eq:pbd:final_correction} 的一般投影公式（注意到 $\norm{\grad_{\vp_1} C} = \norm{\grad_{\vp_2} C} = 1$），这一常见特例可化简为非常直观的形式，两个粒子的最终位置修正量直接由下式给出：
+  \[
+    \begin{aligned}
+      \Delta \vp_1 &= -\frac{w_1}{w_1 + w_2} \bigl(\norm{\vp_1 - \vp_2} - d\bigr) \frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}}, \\
+      \Delta \vp_2 &= +\frac{w_2}{w_1 + w_2} \bigl(\norm{\vp_1 - \vp_2} - d\bigr) \frac{\vp_1 - \vp_2}{\norm{\vp_1 - \vp_2}}.
+    \end{aligned}
+  \]
+  式中，$\bigl(\norm{\vp_1 - \vp_2} - d\bigr)$ 表示沿两粒子连线方向所需的总修正幅度；该总修正量按两粒子的质量逆之比 $w_i / (w_1 + w_2)$ 分配给两个粒子，并沿单位连线向量 $(\vp_1 - \vp_2) / \norm{\vp_1 - \vp_2}$ 施加：当两粒子相距过远（$C > 0$）时将它们彼此拉近，当两粒子相距过近（$C < 0$）时将它们彼此推开。容易验证，$m_1 \Delta \vp_1 + m_2 \Delta \vp_2 = \vzero$，该格式直接精确满足线动量守恒！
+\end{example}
+
+\subsection{层次化求解器}
+\label{subsec:ch32-hierarchical-solver}
+
+由于标准高斯-赛德尔求解器中的位置修正仅在局部相邻粒子间逐步传播，面对低频、大尺度的整体形变时，其收敛速度会明显变慢。为了加速全局误差传播，\term{层次化基于位置的动力学}{Hierarchical Position-Based Dynamics, HPBD}~\cite{muller2008hierarchical} 引入了一种多分辨率求解策略，将仿真对象表示为从粗到细的一组网格层次结构。
+
+求解器首先在最粗糙的网格层级上运行，使大尺度误差的修正能够迅速传遍整个物体；随后通过插值（延拓，prolongation）在单趟从粗到细的传递过程中将这些修正逐级映射并细化到更精细的网格层级上。这种受多重网格法（multigrid）启发的技术能够显著提升收敛速度。为了保证物理效果正确，粗层级上的约束必须设为单边约束（不等式约束），即仅抵抗拉伸而不抵抗压缩，以免人为抑制物体在宏观尺度上的自然弯曲与折叠。
+
+\section{约束求解中的刚度与阻尼}
+\label{sec:ch32-stiffness-damping}
+
+\subsection{刚度}
+\label{subsec:ch32-stiffness}
+
+材料的软硬程度可通过刚度参数 $k \in [0, 1]$ 控制，它决定了约束被强制执行的强弱程度。引入刚度最直接的做法是用 $k$ 直接缩放计算出的位置修正量：$\Delta \vp_i \leftarrow k \cdot \Delta \vp_i$。然而，这种朴素缩放会使系统的等效刚度强烈依赖于求解器的迭代次数 $n_s$：如果对某个约束连续投影 $n_s$ 次，投影结束后的残余误差将正比于 $(1 - k)^{n_s}$。为了将等效刚度与迭代次数解耦，一种更加稳健的修正系数定义为：
+\begin{equation}
+  \label{eq:pbd:stiffness}
+  k' = 1 - (1 - k)^{1 / n_s}.
+\end{equation}
+用 $k'$ 替代 $k$ 来缩放每次迭代的位置修正量后，经过 $n_s$ 次迭代后的残余误差比例恰好变为 $(1 - k')^{n_s} = 1 - k$，从而在单步线性误差意义下不再随 $n_s$ 改变。这使得美术与工程人员在调节材料刚度参数 $k$ 时，无需顾虑底层求解器实际采用了多少次迭代。
+
+\subsection{阻尼}
+\label{subsec:ch32-damping}
+
+尽管 PBD 方法总体上具有良好的数值稳定性，但在处理高刚度约束时，仿真仍可能出现过度振荡或动能非物理增长的现象。引入恰当的阻尼机制通常能够显著提升动态仿真的视觉与数值质量：它不仅能抑制物体顶点位置在时间步间的抖动以增强稳定性，还能允许仿真采用更大的时间步长，从而进一步提高计算性能。
+
+如果只是朴素地对所有粒子的速度统一乘以衰减系数，会不可避免地拖慢物体的整体平动与整体旋转。更加合理的做法是：在严格保持系统总线动量与总角动量不变的前提下，仅对粒子偏离整体刚体运动的相对速度分量施加阻尼（这与经典力学中保持刚体零空间无损的瑞利型相对运动阻尼思想一脉相承）。
+
+\begin{method}[动量守恒阻尼]
+  \label{met:pbd:damping}
+  \begin{enumerate}
+    \item \textbf{计算质心位置与质心速度：}
+    \[
+      \vp_{\mathrm{cm}} = \frac{\sum_i m_i \vp_i}{\sum_i m_i}, \qquad
+      \vv_{\mathrm{cm}} = \frac{\sum_i m_i \vv_i}{\sum_i m_i}.
+    \]
+    \item \textbf{计算系统角动量与惯性张量：}记相对位置向量 $\vect{r}_i = \vp_i - \vp_{\mathrm{cm}}$，计算
+    \[
+      \vect{L} = \sum_i \vect{r}_i \times (m_i \vv_i), \qquad
+      \mI = \sum_i m_i \bigl((\vect{r}_i \cdot \vect{r}_i)\mI_3 - \vect{r}_i \otimes \vect{r}_i\bigr),
+    \]
+    其中 $\mI_3$ 为 $3 \times 3$ 单位矩阵。
+    \item \textbf{计算等效整体角速度：}
+    \[
+      \vect{\omega} = \mI\inv \vect{L}.
+    \]
+    \item \textbf{对非刚体速度偏差施加阻尼：}对每个粒子 $i$：
+    \begin{enumerate}
+      \item 计算当前粒子速度相对于整体刚体运动速度的偏差：
+      \[
+        \Delta \vv_i = (\vv_{\mathrm{cm}} + \vect{\omega} \times \vect{r}_i) - \vv_i;
+      \]
+      \item 按阻尼系数 $k_{\mathrm{damping}} \in [0, 1]$ 对该速度偏差执行衰减补偿：
+      \[
+        \vv_i \leftarrow \vv_i + k_{\mathrm{damping}} \Delta \vv_i.
+      \]
+    \end{enumerate}
+  \end{enumerate}
+\end{method}
+
+该方法能够精确分离出系统中的非刚体形变运动分量，并仅对其进行耗散衰减。在 $k_{\mathrm{damping}} = 1$ 的极端情形下，所有粒子的相对形变速度都会被完全消除，整个物体将表现为一个理想刚体。
+
+\subsection{扩展基于位置的动力学（XPBD）}
+\label{subsec:ch32-xpbd}
+
+尽管\cref{eq:pbd:stiffness} 的刚度重标定公式缓解了等效刚度对求解器迭代次数的依赖，但标准 PBD 仍存在一个根本局限：最终呈现出的材料刚度依然依赖于仿真时间步长 $\dt$（以及非线性耦合下的迭代次数）。一种称为\term{扩展基于位置的动力学}{Extended Position-Based Dynamics, XPBD} 的改进框架从根本上解决了这一问题，实现了真正独立于离散化参数的物理一致刚度。
+
+XPBD 从柔性约束（compliant constraints）的变分动力学表述推导而来，引入了作为刚度倒数的“柔度”概念。
+
+\begin{definition}[柔度]
+  \label{def:pbd:compliance}
+  \term{柔度}{compliance} $\alpha \ge 0$ 定义为材料刚度 $k$ 的倒数，即 $\alpha = 1 / k$，用以刻画材料在外载作用下发生形变的顺应程度。在 XPBD 中，零柔度（$\alpha = 0$）对应于刚度无穷大的理想硬约束。
+\end{definition}
+
+XPBD 的核心思想是：不再将拉格朗日乘子 $\lambda$ 视为每次求解器迭代中临时算完即弃的局部变量，而是将其视为代表该时间步内\textbf{累积约束冲量}的物理状态量，并在迭代过程中做增量更新。在每次求解器迭代中，我们针对当前约束计算一个乘子增量 $\Delta \lambda$，并将其累加到该约束的总乘子 $\lambda$ 上。乘子增量的计算公式对\cref{eq:solver:lambda} 作出了如下修正：
+\begin{equation}
+  \label{eq:pbd:xpbd_delta_lambda}
+  \Delta \lambda = \frac{C(\vp) + \hat{\alpha} \lambda}{\sum_{j} w_j \norm{\grad_{\vp_j} C(\vp)}^2 + \hat{\alpha}}.
+\end{equation}
+这里，$\lambda$ 表示在当前时间步内由先前各次迭代所累积的拉格朗日乘子总和（每个时间步求解开始前重置为零）；$\hat{\alpha}$ 为经时间步长缩放后的离散柔度，定义为：
+\[
+  \hat{\alpha} = \frac{\alpha}{(\dt)^2}.
+\]
+这一 $(\dt)^{-2}$ 缩放因子保证了柔度参数 $\alpha$ 在二阶动力学离散系统中具有严格一致的物理量纲（力/长度的倒数）。计算出 $\Delta \lambda$ 后，求解器同时更新相关粒子的位置与该约束的累积拉格朗日乘子：
+\[
+  \Delta \vp_i = -\Delta \lambda\, w_i\, \grad_{\vp_i} C(\vp)
+  \qquad \text{以及} \qquad
+  \lambda \leftarrow \lambda + \Delta \lambda.
+\]
+
+\begin{remark}[XPBD 的物理阐释]
+  \label{rem:pbd:xpbd_benefits}
+  \cref{eq:pbd:xpbd_delta_lambda} 分母中的 $+\hat{\alpha}$ 项起到了限制单步修正冲量 $\Delta \lambda$ 幅值的作用：随着柔度 $\alpha$ 增大（即材料变得更柔软），$\hat{\alpha}$ 相应增大，从而减小每次迭代施加的位置修正幅度。而在零柔度极限（$\alpha = 0$）下，分子与分母中的 $\hat{\alpha}$ 项同时消失，$\Delta \lambda$ 的表达式即刻退化为\cref{eq:solver:lambda} 中的标准硬约束 PBD 公式。
+\end{remark}
+
+\begin{remark}[关于符号约定的说明]
+  \label{rem:pbd:xpbd_convention}
+  在前文 PBD 的推导中，我们选用了在位置修正公式（\cref{eq:solver:correction_form}）中显式写出负号方向（$-\grad_{\vp_i} C$）的符号约定。为了在 XPBD 中与这一约定保持前后一致，本节所定义的累积乘子 $\lambda$ 及增量 $\Delta \lambda$ 与 XPBD 原始论文中的拉格朗日乘子恰好相差一个负号（即许多实现中等价写作 $\Delta \lambda_{\mathrm{orig}} = -\frac{C + \hat{\alpha}\lambda_{\mathrm{orig}}}{\sum_j w_j \norm{\grad_{\vp_j} C}^2 + \hat{\alpha}}$ 且 $\Delta \vp_i = +\Delta \lambda_{\mathrm{orig}} w_i \grad_{\vp_i} C$，如后续案例代码所示）。阅读原始文献或其他综述报告时请留意这一符号约定差异。
+\end{remark}
+
+XPBD 最核心的优势\textbf{并不在于收敛得更快，而在于它能够收敛到一个与时间步长 $\dt$ 和迭代次数均无关、准确反映用户给定物理柔度 $\alpha$ 的物理一致状态}。即便求解器在有限次迭代后提前终止，系统也能在很大程度上呈现出符合设定的柔和弹性响应，而不会像传统 PBD 那样退化为难以预测的人为刚度。这使得材料的力学表现更加可预测且高度\textbf{稳健}。
+
+\section{小结}
+\label{sec:ch32-summary}
+
+基于位置的动力学（PBD）框架为基于物理的计算机仿真提供了一套兼具高稳健性与高效率的数值方法。其核心是一个简洁的时间步进循环：先显式预测粒子的新位置，再借助非线性高斯-赛德尔求解器对预测位置执行迭代修正。位置修正的数学基础源于对一阶线性化约束函数的质量逆加权几何投影，从而在产生自然可信的物理运动的同时，巧妙规避了传统显式时间积分器的高刚度失稳难题。
+
+在接下来的三个案例研究章节中，我们将看到：只需定义不同形式的几何约束函数，同一个通用投影求解器便能统一仿真从可变形体网格、柔顺布料到不可压缩流体的广泛物理现象。配合可调刚度/柔度（XPBD）以及动量守恒阻尼等实用机制，该框架非常适合高帧率实时交互仿真应用。

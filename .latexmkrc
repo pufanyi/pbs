@@ -7,6 +7,8 @@ $biber = 'biber %O %B';
 
 # Keep intermediate build files and output PDF in build/.
 $out_dir = 'build';
+use File::Path qw(make_path);
+make_path(map { "$out_dir/$_" } ('chapters', glob('chapters/*')));
 
 # Allow enough passes for cold builds with nested \include, biber, and bookmarks.
 $max_repeat = 7;

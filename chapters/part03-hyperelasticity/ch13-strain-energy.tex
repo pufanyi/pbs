@@ -1,0 +1,183 @@
+\chapter{应变能}
+\label{ch:strain-energy}
+
+有了形变梯度 $\mF$ 作为局部形变的严格数学度量，我们便可以基于 $\mF$ 定义弹性势能，从而更精确地刻画固体的非线性弹性力学行为。由于 $\mF$ 在固体域内的每一个物质点处均有定义，我们可以先在每个局部点处度量弹性势能密度，再将其在整个参考域上进行积分。这一思路与我们在\cref{ch:case-study-2d-mass-spring} 二维质点-弹簧案例中的做法一脉相承——在离散弹簧网络中，我们将每根弹簧的能量按其分摊的估计体积加权求和。在连续介质弹性力学中，$\mF$ 亦可视为广义的\term{应变}{strain}度量，而总弹性势能 $P_e$（亦称\term{应变能}{strain energy}）则通过对定义在固体参考域 $\Omega_0$ 各物质点上的\term{应变能密度函数}{strain energy density function} $\Psi(\mF) : \R^{d \times d} \to \R$ 积分得到：
+\[
+  P_e = \int_{\Omega_0} \Psi(\mF) \dd \vX.
+\]
+本章将系统探讨应变能密度函数 $\Psi(\mF)$ 的多种本构设计选择，并深入剖析它们的核心数学与物理性质。
+
+\section{刚体零空间与旋转不变性}
+\label{sec:ch13-rigid-null-rot-inv}
+
+如上一章所述，当固体仅发生刚体平移和/或刚体旋转运动时，其内部不会储存任何弹性势能，因而不产生任何弹性内力。这意味着任何物理合理的应变能密度函数 $\Psi(\mF)$ 都应当具备\term{刚体零空间}{rigid null space}：只要输入的形变梯度是任意旋转矩阵 $\mR$，$\Psi(\mF)$ 的取值就应当恒等于 $0$：
+\[
+  \Psi(\mF) = 0 \quad \forall\ \mF = \mR.
+\]
+注意到 $d \times d$ 方阵 $\mF$ 为旋转矩阵当且仅当：
+\[
+  \mF\T = \mF\inv \quad \text{且} \quad J \equiv \det(\mF) = 1.
+\]
+从这一等价刻画出发，一种最直观的 $\Psi(\mF)$ 构造方法便呼之欲出——利用二次项分别惩罚 $\mF$ 对上述两个旋转矩阵条件的偏离：
+\begin{equation}
+  \label{eq:lec13:strain_density_intuitive}
+  \Psi(\mF) = \frac{\mu}{4}\frobnorm{\mF\T \mF - \mI}^2 + \frac{\lambda}{2}(J - 1)^2.
+\end{equation}
+其中 $\mu$ 与 $\lambda$ 为材料刚度参数；第一项源于在 $\mF\T = \mF\inv$ 两端同时右乘 $\mF$ 后得到的偏差度量 $\mF\T \mF - \mI$（即著名的圣维南-基尔霍夫 St.~Venant-Kirchhoff 型剪切应变度量）。这一直观构造与连续介质力学中众多经典应变能密度函数的设计脉络高度一致。
+
+\begin{definition}[Neo-Hookean 超弹性模型]
+  \label{def:lec13:neo_hookean}
+  \term{Neo-Hookean 弹性模型}{Neo-Hookean elasticity}由如下应变能密度函数定义：
+  \begin{equation}
+    \label{eq:lec13:strain_density_NH}
+    \Psi_{\mathrm{NH}}(\mF) = \frac{\mu}{2}\bigl(\tr(\mF\T \mF) - d\bigr) - \mu \ln(J) + \frac{\lambda}{2}\ln^2(J).
+  \end{equation}
+  将 $\Psi_{\mathrm{NH}}(\mF)$ 关于形变梯度 $\mF$ 求导，可得：
+  \[
+    \pdv{\Psi}{\mF}(\mF) = \mu(\mF - \mF\invT) + \lambda \ln(J)\mF\invT.
+  \]
+  从该梯度表达式可以清晰地看出：含 $\mu$ 的部分在 $\mF - \mF\invT = \vzero$（即 $\mF\T = \mF\inv$）时达到局部极小，而含 $\lambda$ 的部分则在 $J = 1$ 时达到局部极小。
+\end{definition}
+
+\begin{definition}[拉梅参数]
+  \label{def:lec13:lame_parameters}
+  在标准各向同性应变能密度函数中，刚度参数 $\mu$ 与 $\lambda$ 统称为\term{拉梅参数}{Lamé parameters}。它们与实验测量中常用的两个工程弹性常数——衡量材料抗拉伸能力的\term{杨氏模量}{Young's modulus} $E$，以及衡量固体不可压缩程度的\term{泊松比}{Poisson's ratio} $\nu$——之间满足如下换算关系：
+  \[
+    \mu = \frac{E}{2(1 + \nu)}, \qquad
+    \lambda = \frac{E \nu}{(1 + \nu)(1 - 2\nu)}.
+  \]
+\end{definition}
+
+\begin{definition}[旋转不变性]
+  \label{def:lec13:rotation_invariance}
+  任何物理自洽的非线性弹性本构模型的应变能密度函数均满足\term{旋转不变性}{rotation invariance}（亦称客观性或参考系无关性），其数学表述为：
+  \begin{equation}
+    \label{eq:lec13:rot_invariant}
+    \Psi(\mF) = \Psi(\mR \mF) \quad \forall\ \mF \in \R^{d \times d}\ \text{及任意 } d \times d\ \text{旋转矩阵 }\mR.
+  \end{equation}
+  从物理直观上看，这意味着在材料发生形变 $\mF$ 之后，再对其整体施加任意刚体旋转 $\mR$，都不应改变其内部储存的应变能密度。
+\end{definition}
+
+然而，形式最简单的应变能密度函数——\term{线弹性}{linear elasticity}模型——既不包含完整的刚体旋转零空间，也不满足\cref{eq:lec13:rot_invariant} 的旋转不变性。这是因为线弹性本构专门针对\term{无穷小应变}{infinitesimal strains}假定而设计，仅适用于不包含显著刚体旋转的微幅形变情形。
+
+\begin{definition}[线弹性模型]
+  \label{def:lec13:linear_elasticity}
+  线弹性模型的应变能密度函数定义为：
+  \begin{equation}
+    \label{eq:lec13:strain_energy_lin}
+    \Psi_{\mathrm{lin}}(\mF) = \mu \frobnorm{\tensor{\epsilon}}^2 + \frac{\lambda}{2}\tr^2(\tensor{\epsilon}),
+  \end{equation}
+  其中 $\tensor{\epsilon} = \frac{1}{2}(\mF + \mF\T) - \mI$ 称为\term{小应变张量}{small strain tensor}（或柯西无穷小应变张量）。容易看出，$\Psi_{\mathrm{lin}}(\mF)$ 是关于 $\mF$ 各分量的二次函数。
+\end{definition}
+
+需要强调的是，带有拉梅参数 $(\mu, \lambda)$ 的线弹性模型正是真实材料在小形变实验下的标准标定基准。因此，在小形变极限下，一切标准非线性应变能密度函数在行为上都必须收敛并与线弹性模型一致。在下一节引入形变梯度 $\mF$ 的极奇异值分解之后，我们将简洁地给出非线性本构与线弹性模型一致性的判定准则。
+
+此外，切勿将\cref{eq:lec13:rot_invariant} 所定义的旋转不变性（左乘旋转矩阵 $\mR \mF$ 不变）与某些弹性材料所具备的\textbf{各向同性}性质混淆。
+
+\begin{definition}[各向同性弹性]
+  \label{def:lec13:isotropic_elasticity}
+  \term{各向同性弹性模型}{isotropic elastic models}的应变能密度函数满足：
+  \begin{equation}
+    \label{eq:lec13:isotropic_condition}
+    \Psi(\mF) = \Psi(\mF \mR) \quad \forall\ \mF \in \R^{d \times d}\ \text{及任意 } d \times d\ \text{旋转矩阵 }\mR.
+  \end{equation}
+  从物理意义上看，右乘旋转矩阵 $\mR$ 相当于在发生形变 $\mF$ 之前先在物质参考空间中将材料微元旋转一个角度；该恒等式表明沿任意物质方向施加相同幅度的拉伸都会引起完全相同的能量变化，也就是说材料内部不存在更容易或更难发生形变的特殊方向。
+\end{definition}
+
+Neo-Hookean 模型（\cref{eq:lec13:strain_density_NH}）以及我们前面构造的直观模型（\cref{eq:lec13:strain_density_intuitive}）均为典型的各向同性非线性弹性模型。相反，线弹性模型（\cref{eq:lec13:strain_energy_lin}）由于无法正确分离与处理有限旋转运动，并不满足\cref{eq:lec13:isotropic_condition} 所示的有限旋转各向同性条件\footnote{线弹性模型仅在左、右同时施加相同正交变换的共轭意义 $\Psi_{\mathrm{lin}}(\mR \mF \mR\T) = \Psi_{\mathrm{lin}}(\mF)$ 下保持物质方向对称，而由于缺乏左旋转不变性，单独右乘 $\mR$ 会产生虚假旋转应变能。}。
+
+与之相对，在\term{各向异性弹性模型}{anisotropic elastic models}中，材料对拉伸的抵抗能力随物质方向的不同而变化。织物布料、骨骼、肌肉纤维以及木材等，都是现实世界中典型的各向异性材料，它们在顺纤维方向与横跨纤维方向上呈现出截然不同的力学响应。
+
+\section{极奇异值分解}
+\label{sec:ch13-polar-svd}
+
+在此前讨论一般滑移边界条件（\cref{sec:ch06-general-slip-dbc}）时，我们已经介绍过奇异值分解（SVD）的应用。对于形变梯度 $\mF$，为了妥善保留定向与翻转信息，我们采用一种称为\term{极奇异值分解}{Polar SVD}的带符号奇异值分解变体（\cref{alg:lec13:polar_SVD}）来分解 $\mF$：
+\[
+  \mF = \mU \mSigma \mV\T,
+\]
+其中 $\mU$ 与 $\mV$ 均为严格满足行列式为 $+1$ 的 $d \times d$ 旋转矩阵（$\mU, \mV \in \mathrm{SO}(d)$），$\mSigma$ 为 $d \times d$ 对角矩阵。与标准 SVD 截然不同的是：标准 SVD 强制要求所有奇异值 $\Sigma_{ii} \ge 0$，为此不惜允许正交矩阵含有镜像反射（即 $\det(\mU) = -1$ 或 $\det(\mV) = -1$）；而极奇异值分解则始终强制保持 $\det(\mU) = 1$ 且 $\det(\mV) = 1$，将可能出现的负行列式（单元翻转）符号吸收到最小奇异值 $\Sigma_{dd}$ 中，允许其在必要时取负值。
+
+极奇异值分解之所以得名，源于它与矩阵\term{极分解}{polar decomposition} $\mF = \mR \mS$ 之间的直接对应关系：利用极奇异值分解因子，可立即重构出极分解中的纯旋转因子 $\mR = \mU \mV\T$（它是 Frobenius 范数意义下距离 $\mF$ 最近的真旋转矩阵）以及对称伸长张量 $\mS = \mV \mSigma \mV\T$。
+
+\begin{algorithm}[htbp]
+  \caption{由标准 SVD 构造极奇异值分解（Polar SVD from Standard SVD）}
+  \label{alg:lec13:polar_SVD}
+  \KwResult{$\mU,\ \mSigma,\ \mV$}
+  $(\mU,\ \mSigma,\ \mV) \leftarrow \mathrm{StandardSVD}(\mF)$\;
+  \If{$\det(\mU) < 0$}{
+    $\mU(:, d) \leftarrow -\mU(:, d)$\;
+    $\Sigma_{dd} \leftarrow -\Sigma_{dd}$\;
+  }
+  \If{$\det(\mV) < 0$}{
+    $\mV(:, d) \leftarrow -\mV(:, d)$\;
+    $\Sigma_{dd} \leftarrow -\Sigma_{dd}$\;
+  }
+\end{algorithm}
+
+对 $\mF$ 执行极奇异值分解为我们理解局部几何形变提供了一幅极为清晰的物理图景。记对角元 $\sigma_i = \Sigma_{ii}$，称为\term{主伸长}{principal stretches}，则任意形变梯度 $\mF$ 均可分解为三个连续几何变换的复合：首先由旋转矩阵 $\mV\T$ 将主形变轴旋转对齐至坐标轴，接着沿各坐标轴分别按比例 $\sigma_i$ 进行正交缩放（若发生了翻转，则含有一个负缩放因子 $\sigma_d < 0$），最后再施加旋转矩阵 $\mU$ 将微元旋转至最终世界空间朝向。这一几何分解对任意矩阵 $\mF \in \R^{d \times d}$ 均普遍成立。
+
+更重要的是，借助极奇异值分解，凡是同时满足旋转不变性（\cref{eq:lec13:rot_invariant}）与各向同性（\cref{eq:lec13:isotropic_condition}）的应变能密度函数 $\Psi(\mF) = \Psi(\mU \mSigma \mV\T) = \Psi(\mSigma)$，都可以完全化约为仅依赖于主伸长 $\sigma_1, \dots, \sigma_d$ 的标量函数 $\hat{\Psi}(\mSigma)$！例如，\cref{eq:lec13:strain_density_intuitive} 中的直观模型可用主伸长简洁地改写为：
+\[
+  \Psi(\mF) = \hat{\Psi}(\mSigma) = \frac{\mu}{4}\sum_{i=1}^d (\sigma_i^2 - 1)^2 + \frac{\lambda}{2}\left(\prod_{i=1}^d \sigma_i - 1\right)^2,
+\]
+其中体积比 $J = \det(\mF) = \prod_{i=1}^d \sigma_i = \sigma_1 \sigma_2 \cdots \sigma_d$。同理，Neo-Hookean 应变能密度函数（\cref{eq:lec13:strain_density_NH}）也可等价表示为：
+\[
+  \Psi_{\mathrm{NH}}(\mF) = \hat{\Psi}_{\mathrm{NH}}(\mSigma) = \frac{\mu}{2}\left(\sum_{i=1}^d \sigma_i^2 - d\right) - \mu \ln(J) + \frac{\lambda}{2}\ln^2(J).
+\]
+
+容易直接求导验证，上述两种非线性模型在小形变下均与线弹性模型严格一致。
+
+\begin{definition}[与线弹性模型的一致性]
+  \label{def:lec13:consistency_linear_elasticity}
+  要检验一个各向同性应变能密度函数 $\Psi(\mF) = \hat{\Psi}(\mSigma)$ 在无穷小形变极限下是否与拉梅参数为 $(\mu, \lambda)$ 的线弹性模型相一致，只需在无形变参考态 $\mSigma = \mI$（即 $\sigma_1 = \dots = \sigma_d = 1$）处验证以下三个条件是否同时成立：
+  \[
+    \hat{\Psi}(\mI) = 0, \qquad
+    \pdv{\hat{\Psi}}{\sigma_i}(\mI) = 0, \qquad \text{以及} \qquad
+    \frac{\partial^2 \hat{\Psi}}{\partial \sigma_i \partial \sigma_j}(\mI) = 2\mu \delta_{ij} + \lambda.
+  \]
+  其中 $1 \le i, j \le d$，$\delta_{ij}$ 为克罗内克（Kronecker）符号（当 $i = j$ 时 $\delta_{ij} = 1$，否则为 $0$）。
+\end{definition}
+
+\section{简化本构模型与可翻转性}
+\label{sec:ch13-simplified-models}
+
+\begin{definition}[共旋线弹性模型]
+  \label{def:lec13:corotated_linear_elasticity}
+  为了在保留线弹性二次函数简洁性的同时使其能够感知局部大旋转，我们可以引入一个已知的基准旋转矩阵 $\mR^n$，将应变能密度函数构造为：
+  \[
+    \Psi_{\mathrm{LC}}(\mF) = \Psi_{\mathrm{lin}}\bigl((\mR^n)\T \mF\bigr),
+  \]
+  即先消去基准旋转 $\mR^n$，再以线弹性模型惩罚 $\mF$ 相对于该固定旋转 $\mR^n$ 的形变偏离。这一模型称为（滞后基准旋转的）\term{共旋线弹性}{corotated linear elasticity}。
+\end{definition}
+
+注意到当 $\mR^n$ 固定时，$\Psi_{\mathrm{LC}}(\mF)$ 关于 $\mF$ 依然是一个二次能量函数（其关于位置的海森矩阵为常矩阵），这在快速动力学仿真中极具吸引力。具体而言，在推进至第 $n+1$ 个时间步的优化开始前，我们可以对每个单元预先求出与上一时刻形变梯度 $\mF^n$ 最接近的旋转矩阵 $\mR^n$：
+\begin{equation}
+  \label{eq:lec13:min_rotation}
+  \mR^n = \argmin_{\mR} \frobnorm{\mF^n - \mR}^2 \quad \text{s.t.} \quad \mR\T = \mR\inv \quad \text{且} \quad \det(\mR) = 1.
+\end{equation}
+如前所述，该正交 Procrustes 问题的解析最优解恰好由 $\mF^n$ 的极分解给出：对 $\mF^n$ 执行极奇异值分解 $\mF^n = \mU^n \mSigma^n (\mV^n)\T$，即有 $\mR^n = \mU^n (\mV^n)\T$。不过需要注意，由于在当前时间步的优化迭代过程中 $\mR^n$ 被固定冻结、并不随试探形变梯度 $\mF$ 实时变化，这种显式滞后的共旋线弹性严格来说依然不满足精确旋转不变性，因而不适用于单步旋转剧烈或极大形变的仿真场景。
+
+针对严格满足旋转不变性的非线性弹性模型，计算机图形学与视觉计算领域的研究者也常根据应用场景做进一步简化，例如舍弃体积耦合的 $\lambda$ 项、仅保留抗拉伸/剪切的 $\mu$ 项以提升计算效率：
+\begin{equation}
+  \label{eq:lec13:simplified_models}
+  \Psi_{\mathrm{R}}(\mF) = \frac{\mu}{4}\frobnorm{\mF\T \mF - \mI}^2, \quad \text{或} \quad
+  \Psi_{\mathrm{ARAP}}(\mF) = \mu \sum_{i=1}^d (\sigma_i - 1)^2, \quad \text{等等。}
+\end{equation}
+其中 $\Psi_{\mathrm{ARAP}}(\mF)$ 就是著名的\term{尽可能刚性能量}{As-Rigid-As-Possible, ARAP}（亦即实时随动旋转下的纯剪切共旋弹性），广泛应用于几何形状编辑、布料仿真与曲面参数化等领域；而四次多项式能量 $\Psi_{\mathrm{R}}(\mF)$ 虽然关于 $\mF$ 的阶数高于 ARAP，但求值与求导完全无需对 $\mF$ 执行开销较大的 SVD 分解。
+
+回顾本章讨论过的所有应变能密度函数可以发现一个关键分野：除 Neo-Hookean 模型之外，其余模型的定义域均为整个矩阵空间 $\R^{d \times d}$；唯独 Neo-Hookean 能量密度函数仅在正行列式开集 $\{ \mF \in \R^{d \times d} \mid \det(\mF) > 0 \}$ 上有定义。正如 IPC 中用于阻止几何穿透的对数距离障碍势能一样，含有 $-\mu \ln(J) + \frac{\lambda}{2}\ln^2(J)$ 的 $\Psi_{\mathrm{NH}}(\mF)$ 本身就是一个天然的\textbf{体积障碍能量}：当 $\det(\mF) \to 0^+$ 时，$\Psi_{\mathrm{NH}}(\mF) \to +\infty$，从而产生任意大的弹性恢复力以严格阻止单元发生\textbf{翻转}（$\det(\mF) \le 0$）。
+
+与之相对，允许在 $\det(\mF) \le 0$ 区域继续求值的应变能密度函数统称为\term{可翻转弹性模型}{invertible elasticity models}。这类模型在数值优化中处理起来更为宽松（无需在回溯线搜索中专门做防翻转步长滤波），但代价是无法从数学上保证网格不发生翻转。如何设计一种在允许单元暂时翻转的同时、又能提供足够大且能量自洽的恢复力将翻转单元自动“翻回”正常态的可翻转超弹性势能，一直是计算机图形学弹性仿真领域备受关注的重要研究课题~\cite{stomakhin2012energetically,smith2018stable}。
+
+\section{小结}
+\label{sec:ch13-summary}
+
+连续介质固体的总\textbf{弹性势能} $P_e$ 是\textbf{应变能密度函数} $\Psi(\mF)$ 在固体参考域各物质点上的积分。从纯刚体运动不储能的\textbf{刚体零空间}性质出发，我们构造出了与 \textbf{Neo-Hookean} 等经典超弹性本构一脉相承的直观应变能密度函数。物理自洽的非线性弹性模型均满足\textbf{旋转不变性}，即在形变 $\mF$ 之后施加任意刚体旋转都不会改变 $\Psi$ 的取值。
+
+\textbf{线弹性}模型具有二次能量密度，专为\textbf{无穷小应变} $\tensor{\epsilon}$ 设计，其零空间不包含有限刚体旋转模态；但在配以实验标定的\textbf{拉梅参数} $\mu$ 与 $\lambda$ 时，它能够精确刻画真实世界的小形变力学响应。一切标准非线性超弹性模型在小形变极限下都必须满足\textbf{与线弹性模型的一致性}条件。
+
+本章重点聚焦于不存在特殊强弱方向的\textbf{各向同性弹性}模型。通过对形变梯度执行保持旋转定向的\textbf{极奇异值分解} $\mF = \mU \mSigma \mV\T$（其中 $\mU, \mV \in \mathrm{SO}(d)$），各向同性本构的 $\Psi(\mF)$ 可完全改写为仅关于\textbf{主伸长} $\sigma_i = \Sigma_{ii}$ 的对称函数 $\hat{\Psi}(\mSigma)$。
+
+在此基础上，利用上一时间步形变梯度 $\mF^n$ 的\textbf{最近旋转矩阵} $\mR^n = \mU^n (\mV^n)\T$，可以构造兼顾二次简洁性与有限旋转感知的（滞后）\textbf{共旋线弹性}模型；或进一步舍弃 $\lambda$ 项以服务于高效视觉计算（如 ARAP 能量）。
+
+最后，与 IPC 利用距离障碍强制无穿透如出一辙，Neo-Hookean 模型的能量密度函数在 $J = \det(\mF) \to 0^+$ 时充当对数障碍函数，配合步长滤波可严格保证无翻转（$\det(\mF) > 0$）；而本章介绍的其他弹性模型均属于\textbf{可翻转}本构，本身不能保证无翻转。在下一章中，我们将深入推导 $\Psi(\mF)$ 关于形变梯度 $\mF$ 的一阶与二阶导数（即应力张量及其导数）的高效解析计算方法。

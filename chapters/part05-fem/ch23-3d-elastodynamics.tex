@@ -1,0 +1,178 @@
+\chapter{三维弹性动力学}
+\label{ch:3d-elastodynamics}
+
+为了将我们在\cref{ch:2d-frictional-self-contact} 构建的二维固体有限元仿真器推广至三维空间，可以采用三维单纯形（$3$-simplex）——即\term{四面体单元}{tetrahedral elements}——对三维固体计算域进行空间离散。在这一几何表示下，固体的外表面自然呈现为三角形网格，这与计算机图形学中表示三维几何曲面的主流方式完全契合；与此同时，我们还需在固体内部采样体节点以剖分生成四面体网格单元，从而对惯性项与弹性势能进行体积分离散。
+
+\section{运动学}
+\label{sec:ch23-kinematics}
+
+与二维三角形单元类似，引入局部重心参数 $\beta, \gamma, \tau \in [0, 1]$ 且满足 $\beta + \gamma + \tau \le 1$，可将由四个顶点 $\vX_1, \vX_2, \vX_3, \vX_4$ 张成的四面体单元内任意物质点 $\vX$ 的物质空间坐标表示为：
+\[
+  \begin{aligned}
+    \vX(\beta, \gamma, \tau)
+    &= \vX_1 + \beta(\vX_2 - \vX_1) + \gamma(\vX_3 - \vX_1) + \tau(\vX_4 - \vX_1) \\
+    &= (1 - \beta - \gamma - \tau)\vX_1 + \beta\vX_2 + \gamma\vX_3 + \tau\vX_4.
+  \end{aligned}
+\]
+此处物质坐标 $\vX$ 是参数 $(\beta, \gamma, \tau)$ 的仿射线性函数。采用线性有限元形函数后，单元内任意点的近似世界空间坐标 $\hat{\vx}$ 同样为 $(\beta, \gamma, \tau)$ 的仿射线性函数：
+\[
+  \begin{aligned}
+    \vx(\beta, \gamma, \tau)
+    &\approx \hat{\vx}(\beta, \gamma, \tau) \\
+    &= (1 - \beta - \gamma - \tau)\vx_1 + \beta\vx_2 + \gamma\vx_3 + \tau\vx_4,
+  \end{aligned}
+\]
+其中简记顶点世界坐标 $\vx_i = \vx(\vX_i)$。由此直接读出线性四面体单元的四个形函数：
+\[
+  \begin{aligned}
+    N_1(\beta, \gamma, \tau) &= 1 - \beta - \gamma - \tau, \\
+    N_2(\beta, \gamma, \tau) &= \beta, \\
+    N_3(\beta, \gamma, \tau) &= \gamma, \\
+    N_4(\beta, \gamma, \tau) &= \tau.
+  \end{aligned}
+\]
+
+\section{质量矩阵}
+\label{sec:ch23-mass-matrix}
+
+回顾有限元一致质量矩阵的积分表达式：
+\[
+  M_{ab} = \sum_{e \in \mathcal{T}} \int_{\Omega^0_e} R(\vX, 0)\, N_a(\vX)\, N_b(\vX) \dd\vX,
+\]
+其中 $\Omega^0_e$ 表示四面体单元 $e$ 在物质空间所占的区域。将体积分变量由 $\vX$ 变换为局部参数坐标 $(\beta, \gamma, \tau)$，可得：
+\[
+  \begin{aligned}
+    &\int_{\Omega^0_e} R(\vX, 0)\, N_a(\vX)\, N_b(\vX) \dd\vX \\
+    ={}& \int_0^1 \int_0^{1-\tau} \int_0^{1-\beta-\tau} R(\beta, \gamma, \tau, 0)\, N_a(\beta, \gamma, \tau)\, N_b(\beta, \gamma, \tau) \\
+    &\qquad\qquad\qquad \cdot \abs*{\det\!\left(\pdv{\vX}{(\beta, \gamma, \tau)}\right)} \dd\gamma \dd\beta \dd\tau.
+  \end{aligned}
+\]
+对于顶点为 $\vX_1, \vX_2, \vX_3, \vX_4$ 的四面体单元 $e$，坐标变换雅可比行列式的绝对值为常数：
+\[
+  \abs*{\det\!\left(\pdv{\vX}{(\beta, \gamma, \tau)}\right)}
+  = \abs[\big]{\det\bigl([\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\bigr)}
+  = 6 V_e,
+\]
+其中 $V_e$ 为四面体 $e$ 在参考构型下的体积。
+
+此处略去一致质量矩阵各非对角与对角元素的逐项积分推导。假设参考质量密度 $R$ 在单元内均匀分布，对其进行质量集中（mass lumping）后可得对角集中质量矩阵：
+\[
+  M_{aa}^{\mathrm{lump}} = \sum_{e \in \mathcal{T}(a)} \frac{1}{4} R V_e,
+  \qquad
+  M_{ab}^{\mathrm{lump}} = 0 \quad (a \neq b),
+\]
+其中 $\mathcal{T}(a)$ 表示与节点 $a$ 相邻接的所有四面体单元集合。换言之，每个四面体单元的总质量 $R V_e$ 被均匀地四等分至其 $4$ 个顶点上，这与二维三角形单元将质量三等分到 $3$ 个顶点的结论在物理直觉上完全一致。
+
+\section{弹性项}
+\label{sec:ch23-elasticity}
+
+对于弹性势能项，与二维线性三角形单元一样，线性四面体单元内部的形变梯度 $\mF \in \R^{3 \times 3}$ 同样是空间常矩阵，可由边向量矩阵直接求得：
+\[
+  \begin{aligned}
+    \mF
+    &= \pdv{\vx}{(\beta, \gamma, \tau)} \left(\pdv{\vX}{(\beta, \gamma, \tau)}\right)\inv \\
+    &\approx \pdv{\hat{\vx}}{(\beta, \gamma, \tau)} \left(\pdv{\vX}{(\beta, \gamma, \tau)}\right)\inv \\
+    &= [\vx_2 - \vx_1,\ \vx_3 - \vx_1,\ \vx_4 - \vx_1]\,
+       [\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\inv.
+  \end{aligned}
+\]
+在计算节点弹性内力与弹性势能海森矩阵时，所需的几何导数 $\partial \mF / \partial \vx$ 由形函数关于物质坐标的梯度给出：
+\[
+  \begin{aligned}
+    \grad^{\vX} N_1(\vX)
+    &= \pdv{(1 - \beta - \gamma - \tau)}{\vX} \\
+    &= \left(\pdv{(1 - \beta - \gamma - \tau)}{(\beta, \gamma, \tau)} \left(\pdv{\vX}{(\beta, \gamma, \tau)}\right)\inv\right)\T \\
+    &= \bigl([-1,\ -1,\ -1]\,[\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\inv\bigr)\T,
+  \end{aligned}
+\]
+同理可得其余三个形函数的物质空间梯度\footnote{原书此处最后一行将第四个形函数的梯度误印为 $\grad^{\vX} N_3(\vX)$，译文已修正为 $\grad^{\vX} N_4(\vX)$。}：
+\[
+  \begin{aligned}
+    \grad^{\vX} N_2(\vX) &= \pdv{\beta}{\vX}
+      = \bigl([1,\ 0,\ 0]\,[\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\inv\bigr)\T, \\
+    \grad^{\vX} N_3(\vX) &= \pdv{\gamma}{\vX}
+      = \bigl([0,\ 1,\ 0]\,[\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\inv\bigr)\T, \\
+    \grad^{\vX} N_4(\vX) &= \pdv{\tau}{\vX}
+      = \bigl([0,\ 0,\ 1]\,[\vX_2 - \vX_1,\ \vX_3 - \vX_1,\ \vX_4 - \vX_1]\inv\bigr)\T.
+  \end{aligned}
+\]
+求得三维形变梯度 $\mF$ 后，应变能密度 $\Psi(\mF)$、第一类 Piola-Kirchhoff 应力 $\mP$ 以及应力导数张量 $\partial \mP / \partial \mF$ 的三维本构计算均已在\cref{ch:strain-energy} 与\cref{ch:stress-and-derivatives} 中完整给出，单元内力与海森矩阵的组装方式亦与二维情形一脉相承。
+
+为了在仿真全程严格保证四面体单元不发生翻转（non-inversion），需要对每个四面体单元分别求解使有向体积首次退化为零的一维方程
+\[
+  V(\vx_i + \alpha^I \vp_i) = 0,
+\]
+再对所有四面体求得的正根取最小值，从而确定滤波线搜索的无翻转临界步长上界 $\alpha^I$。此处 $\vp_i$ 为节点 $i$ 的牛顿搜索方向；在三维空间中，上述零体积条件等价于边向量的混合积（行列式）等于零：
+\begin{equation}
+  \label{eq:lec23:det_tri_equals_0}
+  \det\bigl([\vx^\alpha_{21},\ \vx^\alpha_{31},\ \vx^\alpha_{41}]\bigr)
+  \equiv (\vx^\alpha_{21} \times \vx^\alpha_{31}) \cdot \vx^\alpha_{41} = 0,
+\end{equation}
+其中 $\vx^\alpha_{ij} = \vx_{ij} + \alpha^I \vp_{ij}$，且 $\vx_{ij} = \vx_i - \vx_j$，$\vp_{ij} = \vp_i - \vp_j$。将\cref{eq:lec23:det_tri_equals_0} 按步长 $\alpha^I$ 的幂次展开，得到关于 $\alpha^I$ 的一元三次代数方程：
+\[
+  \begin{aligned}
+    &\bigl((\vp_{21} \times \vp_{31}) \cdot \vp_{41}\bigr)\,(\alpha^I)^3 \\
+    &\quad + \bigl((\vx_{21} \times \vp_{31} + \vp_{21} \times \vx_{31}) \cdot \vp_{41} + (\vp_{21} \times \vp_{31}) \cdot \vx_{41}\bigr)\,(\alpha^I)^2 \\
+    &\quad + \bigl((\vx_{21} \times \vp_{31} + \vp_{21} \times \vx_{31}) \cdot \vx_{41} + (\vx_{21} \times \vx_{31}) \cdot \vp_{41}\bigr)\,\alpha^I \\
+    &\quad + (\vx_{21} \times \vx_{31}) \cdot \vx_{41} = 0.
+  \end{aligned}
+\]
+
+当节点的相对运动几乎不改变四面体体积（例如近似刚体平移或单向剪切）时，上述三次方程的高次项系数可能趋近于零，退化为二次甚至一次方程。为消除不同网格尺寸下绝对体积极小所引发的数值判零不稳定性，我们用当前构型的有向体积常数项 $(\vx_{21} \times \vx_{31}) \cdot \vx_{41}$（在无翻转构型下严格非零）对整条方程做归一化缩放：
+\begin{equation}
+  \label{eq:lec23:scaled_quad_eq_of_alphaI}
+  \begin{aligned}
+    &\frac{(\vp_{21} \times \vp_{31}) \cdot \vp_{41}}{(\vx_{21} \times \vx_{31}) \cdot \vx_{41}}\,(\alpha^I)^3 \\
+    &\quad + \frac{(\vx_{21} \times \vp_{31} + \vp_{21} \times \vx_{31}) \cdot \vp_{41} + (\vp_{21} \times \vp_{31}) \cdot \vx_{41}}{(\vx_{21} \times \vx_{31}) \cdot \vx_{41}}\,(\alpha^I)^2 \\
+    &\quad + \frac{(\vx_{21} \times \vp_{31} + \vp_{21} \times \vx_{31}) \cdot \vx_{41} + (\vx_{21} \times \vx_{31}) \cdot \vp_{41}}{(\vx_{21} \times \vx_{31}) \cdot \vx_{41}}\,\alpha^I + 1 = 0,
+  \end{aligned}
+\end{equation}
+从而确保可以使用统一的与尺度无关的标准阈值（例如 $10^{-6}$）安全地检验首项系数是否退化。
+
+在实际工程实现中，为留出安全的数值裕量（防止四面体体积恰好跌至零导致对数无翻转应变能奇异溢出），我们通常求解使任一四面体体积最多缩减 $80\%$（即剩余当前体积的 $20\%$）的临界步长 $\alpha^I$——这只需将\cref{eq:lec23:scaled_quad_eq_of_alphaI} 中的常数项由 $1$ 改为 $0.8$ 即可。若方程在正实轴上不存在实根，则说明沿该搜索方向前进不会发生单元翻转，步长不受该四面体限制。代码~\ref{imp:lec23:cubic_solve} 给出了利用复数卡尔达诺（Cardano）求根公式求解上述归一化三次方程最小正实根的 C++ 实现。
+
+\begin{lstlisting}[language=C++,caption={三次方程最小正实根求解器},label={imp:lec23:cubic_solve}]
+double getSmallestPositiveRealRoot_cubic(double a, double b, double c, double d,
+    double tol)
+{
+    // return negative value if no positive real root is found
+    double t = -1;
+
+    if (abs(a) <= tol)
+        t = getSmallestPositiveRealRoot_quad(b, c, d, tol); // covered in the 2D case
+    else {
+        complex<double> i(0, 1);
+        complex<double> delta0(b * b - 3 * a * c, 0);
+        complex<double> delta1(2 * b * b * b - 9 * a * b * c + 27 * a * a * d, 0);
+        complex<double> C = pow((delta1 + sqrt(delta1 * delta1 - 4.0 * delta0 * delta0 * delta0)) / 2.0, 1.0 / 3.0);
+        if (std::abs(C) == 0.0) // a corner case
+            C = pow((delta1 - sqrt(delta1 * delta1 - 4.0 * delta0 * delta0 * delta0)) / 2.0, 1.0 / 3.0);
+
+        complex<double> u2 = (-1.0 + sqrt(3.0) * i) / 2.0;
+        complex<double> u3 = (-1.0 - sqrt(3.0) * i) / 2.0;
+
+        complex<double> t1 = (b + C + delta0 / C) / (-3.0 * a);
+        complex<double> t2 = (b + u2 * C + delta0 / (u2 * C)) / (-3.0 * a);
+        complex<double> t3 = (b + u3 * C + delta0 / (u3 * C)) / (-3.0 * a);
+
+        if ((abs(imag(t1)) < tol) && (real(t1) > 0))
+            t = real(t1);
+        if ((abs(imag(t2)) < tol) && (real(t2) > 0) && ((real(t2) < t) || (t < 0)))
+            t = real(t2);
+        if ((abs(imag(t3)) < tol) && (real(t3) > 0) && ((real(t3) < t) || (t < 0)))
+            t = real(t3);
+    }
+    return t;
+}
+\end{lstlisting}
+
+\section{小结}
+\label{sec:ch23-summary}
+
+本章探讨了将二维固体有限元仿真器拓展至三维弹性动力学仿真所需的理论与算法步骤。
+
+三维空间离散的核心在于采用三维单纯形——四面体单元——对固体体域进行网格剖分。在此基础上，运动学插值、质量矩阵组装以及超弹性势能离散均沿用了与二维线性三角形单元完全一致的推导脉络，仅在单元局部参数空间、体积分重数以及 $3 \times 3$ 形变梯度矩阵上自然增加了一个空间维度。
+
+为了维持四面体网格在剧烈形变下的无翻转性质，滤波线搜索机制同样直接适用，只是每个单元的临界步长求解由二维的一元二次方程升级为三维的一元三次代数方程求根。
+
+在下一章中，我们将继续把摩擦自接触模块推广至三维三角形表面网格场景。

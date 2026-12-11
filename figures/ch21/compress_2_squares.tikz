@@ -1,0 +1,291 @@
+\begin{tikzpicture}[
+  x=1.45cm,
+  y=1.45cm,
+  ground/.style={black!75, line width=0.65pt},
+  edge/.style={black!80, line width=0.50pt, line join=round},
+  diag/.style={black!42, line width=0.36pt, line join=round},
+  node dot/.style={fill=black, circle, inner sep=0pt, minimum size=2.5pt},
+  abd edge/.style={red!78!black, line width=0.75pt, line join=round},
+  abd dot/.style={fill=red!78!black, circle, inner sep=0pt, minimum size=2.9pt},
+]
+  % Frame 1: step 0
+  \begin{scope}[shift={(0.000,0)}]
+    \draw[ground] (-0.7800,-1.0000) -- (0.7800,-1.0000);
+    \draw[ground] (-0.7800,0.2700) -- (0.7800,0.2700);
+    \coordinate (n0) at (-0.2250,-0.2250);
+    \coordinate (n1) at (-0.2250,0.0000);
+    \coordinate (n2) at (-0.2250,0.2250);
+    \coordinate (n3) at (0.0000,-0.2250);
+    \coordinate (n4) at (0.0000,0.0000);
+    \coordinate (n5) at (0.0000,0.2250);
+    \coordinate (n6) at (0.2250,-0.2250);
+    \coordinate (n7) at (0.2250,0.0000);
+    \coordinate (n8) at (0.2250,0.2250);
+    \coordinate (n9) at (-0.1800,-0.7200);
+    \coordinate (n10) at (-0.1800,-0.4950);
+    \coordinate (n11) at (-0.1800,-0.2700);
+    \coordinate (n12) at (0.0450,-0.7200);
+    \coordinate (n13) at (0.0450,-0.4950);
+    \coordinate (n14) at (0.0450,-0.2700);
+    \coordinate (n15) at (0.2700,-0.7200);
+    \coordinate (n16) at (0.2700,-0.4950);
+    \coordinate (n17) at (0.2700,-0.2700);
+    \draw[diag] (n0) -- (n4);
+    \draw[diag] (n2) -- (n4);
+    \draw[diag] (n4) -- (n6);
+    \draw[diag] (n4) -- (n8);
+    \draw[diag] (n9) -- (n13);
+    \draw[diag] (n11) -- (n13);
+    \draw[diag] (n13) -- (n15);
+    \draw[diag] (n13) -- (n17);
+    \draw[edge] (n0) -- (n1);
+    \draw[edge] (n0) -- (n3);
+    \draw[edge] (n1) -- (n2);
+    \draw[edge] (n1) -- (n4);
+    \draw[edge] (n2) -- (n5);
+    \draw[edge] (n3) -- (n4);
+    \draw[edge] (n3) -- (n6);
+    \draw[edge] (n4) -- (n5);
+    \draw[edge] (n4) -- (n7);
+    \draw[edge] (n5) -- (n8);
+    \draw[edge] (n6) -- (n7);
+    \draw[edge] (n7) -- (n8);
+    \draw[edge] (n9) -- (n10);
+    \draw[edge] (n9) -- (n12);
+    \draw[edge] (n10) -- (n11);
+    \draw[edge] (n10) -- (n13);
+    \draw[edge] (n11) -- (n14);
+    \draw[edge] (n12) -- (n13);
+    \draw[edge] (n12) -- (n15);
+    \draw[edge] (n13) -- (n14);
+    \draw[edge] (n13) -- (n16);
+    \draw[edge] (n14) -- (n17);
+    \draw[edge] (n15) -- (n16);
+    \draw[edge] (n16) -- (n17);
+    \foreach \k in {0,...,17} { \node[node dot] at (n\k) {}; }
+  \end{scope}
+  % Frame 2: step 26
+  \begin{scope}[shift={(1.910,0)}]
+    \draw[ground] (-0.7800,-1.0000) -- (0.7800,-1.0000);
+    \draw[ground] (-0.7800,0.1400) -- (0.7800,0.1400);
+    \coordinate (n0) at (-0.2250,-0.5693);
+    \coordinate (n1) at (-0.2250,-0.3443);
+    \coordinate (n2) at (-0.2250,-0.1193);
+    \coordinate (n3) at (0.0000,-0.5693);
+    \coordinate (n4) at (0.0000,-0.3443);
+    \coordinate (n5) at (0.0000,-0.1193);
+    \coordinate (n6) at (0.2250,-0.5693);
+    \coordinate (n7) at (0.2250,-0.3443);
+    \coordinate (n8) at (0.2250,-0.1193);
+    \coordinate (n9) at (-0.1957,-0.9911);
+    \coordinate (n10) at (-0.1975,-0.7972);
+    \coordinate (n11) at (-0.1894,-0.5944);
+    \coordinate (n12) at (0.0450,-0.9916);
+    \coordinate (n13) at (0.0450,-0.7927);
+    \coordinate (n14) at (0.0450,-0.5829);
+    \coordinate (n15) at (0.2857,-0.9911);
+    \coordinate (n16) at (0.2875,-0.7972);
+    \coordinate (n17) at (0.2794,-0.5944);
+    \draw[diag] (n0) -- (n4);
+    \draw[diag] (n2) -- (n4);
+    \draw[diag] (n4) -- (n6);
+    \draw[diag] (n4) -- (n8);
+    \draw[diag] (n9) -- (n13);
+    \draw[diag] (n11) -- (n13);
+    \draw[diag] (n13) -- (n15);
+    \draw[diag] (n13) -- (n17);
+    \draw[edge] (n0) -- (n1);
+    \draw[edge] (n0) -- (n3);
+    \draw[edge] (n1) -- (n2);
+    \draw[edge] (n1) -- (n4);
+    \draw[edge] (n2) -- (n5);
+    \draw[edge] (n3) -- (n4);
+    \draw[edge] (n3) -- (n6);
+    \draw[edge] (n4) -- (n5);
+    \draw[edge] (n4) -- (n7);
+    \draw[edge] (n5) -- (n8);
+    \draw[edge] (n6) -- (n7);
+    \draw[edge] (n7) -- (n8);
+    \draw[edge] (n9) -- (n10);
+    \draw[edge] (n9) -- (n12);
+    \draw[edge] (n10) -- (n11);
+    \draw[edge] (n10) -- (n13);
+    \draw[edge] (n11) -- (n14);
+    \draw[edge] (n12) -- (n13);
+    \draw[edge] (n12) -- (n15);
+    \draw[edge] (n13) -- (n14);
+    \draw[edge] (n13) -- (n16);
+    \draw[edge] (n14) -- (n17);
+    \draw[edge] (n15) -- (n16);
+    \draw[edge] (n16) -- (n17);
+    \foreach \k in {0,...,17} { \node[node dot] at (n\k) {}; }
+  \end{scope}
+  % Frame 3: step 110
+  \begin{scope}[shift={(3.913,0)}]
+    \draw[ground] (-0.8728,-1.0000) -- (0.8232,-1.0000);
+    \draw[ground] (-0.8728,-0.2799) -- (0.8232,-0.2799);
+    \coordinate (n0) at (-0.3987,-0.9930);
+    \coordinate (n1) at (-0.5868,-0.9359);
+    \coordinate (n2) at (-0.7528,-0.8212);
+    \coordinate (n3) at (-0.2256,-0.9124);
+    \coordinate (n4) at (-0.4201,-0.7478);
+    \coordinate (n5) at (-0.6027,-0.6348);
+    \coordinate (n6) at (-0.0809,-0.7778);
+    \coordinate (n7) at (-0.2525,-0.6126);
+    \coordinate (n8) at (-0.4372,-0.4643);
+    \coordinate (n9) at (0.2198,-0.9845);
+    \coordinate (n10) at (0.2339,-0.7615);
+    \coordinate (n11) at (0.2479,-0.5390);
+    \coordinate (n12) at (0.4501,-0.9903);
+    \coordinate (n13) at (0.4600,-0.7713);
+    \coordinate (n14) at (0.4754,-0.5503);
+    \coordinate (n15) at (0.6795,-0.9905);
+    \coordinate (n16) at (0.6924,-0.7784);
+    \coordinate (n17) at (0.7032,-0.5620);
+    \draw[diag] (n0) -- (n4);
+    \draw[diag] (n2) -- (n4);
+    \draw[diag] (n4) -- (n6);
+    \draw[diag] (n4) -- (n8);
+    \draw[diag] (n9) -- (n13);
+    \draw[diag] (n11) -- (n13);
+    \draw[diag] (n13) -- (n15);
+    \draw[diag] (n13) -- (n17);
+    \draw[edge] (n0) -- (n1);
+    \draw[edge] (n0) -- (n3);
+    \draw[edge] (n1) -- (n2);
+    \draw[edge] (n1) -- (n4);
+    \draw[edge] (n2) -- (n5);
+    \draw[edge] (n3) -- (n4);
+    \draw[edge] (n3) -- (n6);
+    \draw[edge] (n4) -- (n5);
+    \draw[edge] (n4) -- (n7);
+    \draw[edge] (n5) -- (n8);
+    \draw[edge] (n6) -- (n7);
+    \draw[edge] (n7) -- (n8);
+    \draw[edge] (n9) -- (n10);
+    \draw[edge] (n9) -- (n12);
+    \draw[edge] (n10) -- (n11);
+    \draw[edge] (n10) -- (n13);
+    \draw[edge] (n11) -- (n14);
+    \draw[edge] (n12) -- (n13);
+    \draw[edge] (n12) -- (n15);
+    \draw[edge] (n13) -- (n14);
+    \draw[edge] (n13) -- (n16);
+    \draw[edge] (n14) -- (n17);
+    \draw[edge] (n15) -- (n16);
+    \draw[edge] (n16) -- (n17);
+    \foreach \k in {0,...,17} { \node[node dot] at (n\k) {}; }
+  \end{scope}
+  % Frame 4: step 150
+  \begin{scope}[shift={(6.372,0)}]
+    \draw[ground] (-1.2857,-1.0000) -- (1.2561,-1.0000);
+    \draw[ground] (-1.2857,-0.4799) -- (1.2561,-0.4799);
+    \coordinate (n0) at (-0.5549,-0.8895);
+    \coordinate (n1) at (-0.7659,-0.9611);
+    \coordinate (n2) at (-0.9830,-0.9918);
+    \coordinate (n3) at (-0.6345,-0.6807);
+    \coordinate (n4) at (-0.8509,-0.7495);
+    \coordinate (n5) at (-1.0823,-0.8248);
+    \coordinate (n6) at (-0.7375,-0.4890);
+    \coordinate (n7) at (-0.9540,-0.5515);
+    \coordinate (n8) at (-1.1657,-0.6366);
+    \coordinate (n9) at (0.6797,-0.9904);
+    \coordinate (n10) at (0.6757,-0.7735);
+    \coordinate (n11) at (0.6719,-0.5542);
+    \coordinate (n12) at (0.9077,-0.9904);
+    \coordinate (n13) at (0.9054,-0.7702);
+    \coordinate (n14) at (0.8991,-0.5481);
+    \coordinate (n15) at (1.1361,-0.9902);
+    \coordinate (n16) at (1.1320,-0.7682);
+    \coordinate (n17) at (1.1261,-0.5454);
+    \draw[diag] (n0) -- (n4);
+    \draw[diag] (n2) -- (n4);
+    \draw[diag] (n4) -- (n6);
+    \draw[diag] (n4) -- (n8);
+    \draw[diag] (n9) -- (n13);
+    \draw[diag] (n11) -- (n13);
+    \draw[diag] (n13) -- (n15);
+    \draw[diag] (n13) -- (n17);
+    \draw[edge] (n0) -- (n1);
+    \draw[edge] (n0) -- (n3);
+    \draw[edge] (n1) -- (n2);
+    \draw[edge] (n1) -- (n4);
+    \draw[edge] (n2) -- (n5);
+    \draw[edge] (n3) -- (n4);
+    \draw[edge] (n3) -- (n6);
+    \draw[edge] (n4) -- (n5);
+    \draw[edge] (n4) -- (n7);
+    \draw[edge] (n5) -- (n8);
+    \draw[edge] (n6) -- (n7);
+    \draw[edge] (n7) -- (n8);
+    \draw[edge] (n9) -- (n10);
+    \draw[edge] (n9) -- (n12);
+    \draw[edge] (n10) -- (n11);
+    \draw[edge] (n10) -- (n13);
+    \draw[edge] (n11) -- (n14);
+    \draw[edge] (n12) -- (n13);
+    \draw[edge] (n12) -- (n15);
+    \draw[edge] (n13) -- (n14);
+    \draw[edge] (n13) -- (n16);
+    \draw[edge] (n14) -- (n17);
+    \draw[edge] (n15) -- (n16);
+    \draw[edge] (n16) -- (n17);
+    \foreach \k in {0,...,17} { \node[node dot] at (n\k) {}; }
+  \end{scope}
+  % Frame 5: step 235
+  \begin{scope}[shift={(10.191,0)}]
+    \draw[ground] (-2.2134,-1.0000) -- (2.2584,-1.0000);
+    \draw[ground] (-2.2134,-0.7032) -- (2.2584,-0.7032);
+    \coordinate (n0) at (-1.5012,-0.9931);
+    \coordinate (n1) at (-1.7971,-0.9947);
+    \coordinate (n2) at (-2.0932,-0.9930);
+    \coordinate (n3) at (-1.4995,-0.8521);
+    \coordinate (n4) at (-1.7965,-0.8520);
+    \coordinate (n5) at (-2.0934,-0.8519);
+    \coordinate (n6) at (-1.5003,-0.7103);
+    \coordinate (n7) at (-1.7958,-0.7086);
+    \coordinate (n8) at (-2.0911,-0.7103);
+    \coordinate (n9) at (1.5455,-0.9930);
+    \coordinate (n10) at (1.5445,-0.8520);
+    \coordinate (n11) at (1.5461,-0.7103);
+    \coordinate (n12) at (1.8414,-0.9947);
+    \coordinate (n13) at (1.8415,-0.8520);
+    \coordinate (n14) at (1.8415,-0.7086);
+    \coordinate (n15) at (2.1374,-0.9930);
+    \coordinate (n16) at (2.1384,-0.8520);
+    \coordinate (n17) at (2.1369,-0.7103);
+    \draw[diag] (n0) -- (n4);
+    \draw[diag] (n2) -- (n4);
+    \draw[diag] (n4) -- (n6);
+    \draw[diag] (n4) -- (n8);
+    \draw[diag] (n9) -- (n13);
+    \draw[diag] (n11) -- (n13);
+    \draw[diag] (n13) -- (n15);
+    \draw[diag] (n13) -- (n17);
+    \draw[edge] (n0) -- (n1);
+    \draw[edge] (n0) -- (n3);
+    \draw[edge] (n1) -- (n2);
+    \draw[edge] (n1) -- (n4);
+    \draw[edge] (n2) -- (n5);
+    \draw[edge] (n3) -- (n4);
+    \draw[edge] (n3) -- (n6);
+    \draw[edge] (n4) -- (n5);
+    \draw[edge] (n4) -- (n7);
+    \draw[edge] (n5) -- (n8);
+    \draw[edge] (n6) -- (n7);
+    \draw[edge] (n7) -- (n8);
+    \draw[edge] (n9) -- (n10);
+    \draw[edge] (n9) -- (n12);
+    \draw[edge] (n10) -- (n11);
+    \draw[edge] (n10) -- (n13);
+    \draw[edge] (n11) -- (n14);
+    \draw[edge] (n12) -- (n13);
+    \draw[edge] (n12) -- (n15);
+    \draw[edge] (n13) -- (n14);
+    \draw[edge] (n13) -- (n16);
+    \draw[edge] (n14) -- (n17);
+    \draw[edge] (n15) -- (n16);
+    \draw[edge] (n16) -- (n17);
+    \foreach \k in {0,...,17} { \node[node dot] at (n\k) {}; }
+  \end{scope}
+\end{tikzpicture}

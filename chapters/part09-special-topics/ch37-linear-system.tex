@@ -1,0 +1,349 @@
+\chapter{线性系统}
+\label{ch:linear-system}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://xpandora.github.io/}{Tianyi Xie}（加州大学洛杉矶分校）}}
+
+\medskip
+
+在基于优化的物理仿真框架中，求解线性方程组是牛顿类方法的核心基础步骤。在每次迭代中（见\cref{alg:lec3:PN_method_IE}），我们都需要按如下公式计算搜索方向 $p$：
+\[
+  p = -P\inv \grad E(x),
+\]
+其中 $P$ 通常是增量势的海森矩阵（或其对称正定代理矩阵），而 $\grad E(x)$ 是当前迭代点处的能量梯度。在实际仿真中，$P$ 往往是一个大型、稀疏的对称正定（SPD）矩阵。计算搜索方向等价于求解如下形式的线性系统：
+\[
+  A x = b,
+\]
+其中 $A = P$，$x = p$，$b = -\grad E(x)$。
+
+高效求解这类线性系统对于优化时间积分器的整体性能至关重要。根据问题规模与矩阵稀疏结构的不同，实践中常采用直接求解器或迭代求解器。以下各节将介绍这类线性系统的基本结构，并系统探讨常用的求解策略。
+
+\section{直接求解器}
+\label{sec:ch37-direct-solver}
+
+\term{直接求解器}{direct solvers}是一类旨在通过有限步算术运算（在数值精度范围内）求得线性系统精确解的算法。在优化与物理仿真中，系数矩阵 $A$ 通常是对称正定（SPD）的，这使得直接求解器在处理中等规模问题时兼具出色的稳健性与高效率。
+
+\subsection{三角矩阵的前代法与回代法}
+\label{subsec:ch37-triangular-substitution}
+
+当系数矩阵 $A$ 为三角矩阵时，求解 $A x = b$ 尤为直观。若 $A$ 为下三角矩阵，即：
+\begin{equation}
+  \label{eq: lec31:tri_system}
+  \begin{bmatrix}
+    a_{11} & 0      & \cdots & 0 \\
+    a_{21} & a_{22} & \cdots & 0 \\
+    \vdots & \vdots & \ddots & 0 \\
+    a_{n1} & a_{n2} & \cdots & a_{nn}
+  \end{bmatrix}
+  \begin{bmatrix}
+    x_1 \\
+    x_2 \\
+    \vdots \\
+    x_n
+  \end{bmatrix}
+  =
+  \begin{bmatrix}
+    b_1 \\
+    b_2 \\
+    \vdots \\
+    b_n
+  \end{bmatrix},
+\end{equation}
+则可通过\term{前代法}{forward substitution}求解该方程组。第 $i$ 个未知量的计算公式为：
+\begin{equation}
+  \label{eq: lec31:forward_substitution}
+  x_i = \frac{1}{a_{ii}} \left( b_i - \sum_{j=1}^{i-1} a_{ij} x_j \right), \quad i = 1, \dots, n.
+\end{equation}
+该过程按 $i = 1$ 到 $n$ 的顺序依次推进，每一步均利用此前已求出的 $x_j$（$j < i$）。
+
+同理，若 $A$ 为上三角矩阵，则可通过\term{回代法}{backward substitution}求解该方程组：
+\begin{equation}
+  \label{eq: lec31:backward_substitution}
+  x_i = \frac{1}{a_{ii}} \left( b_i - \sum_{j=i+1}^{n} a_{ij} x_j \right), \quad i = n, n-1, \dots, 1.
+\end{equation}
+该过程按 $i = n$ 递减至 $1$ 的顺序推进，每一步利用此前已求出的 $x_j$（$j > i$）。
+
+\subsection{Cholesky 分解}
+\label{subsec:ch37-cholesky}
+
+对于一般的 SPD 矩阵，我们可以借助 \term{Cholesky 分解}{Cholesky decomposition}将原问题转化为两个三角线性方程组。给定对称正定矩阵 $A$，可将其分解为 $A = L L\T$，其中 $L$ 为下三角矩阵。
+
+\begin{method}[Cholesky 分解]
+  给定对称正定矩阵 $A$，Cholesky 分解计算出一个下三角矩阵 $L$ 使得 $A = L L\T$。具体算法流程如\cref{alg:lec31:choleskly} 所示。
+\end{method}
+
+\begin{algorithm}[htbp]
+  \caption{Cholesky 分解算法}
+  \label{alg:lec31:choleskly}
+  \KwIn{对称正定矩阵 $A \in \R^{n \times n}$}
+  \KwResult{$L$}
+  \For{$k = 1$ \KwTo $n$}{
+    $L_{kk} \leftarrow \sqrt{A_{kk} - \sum_{s=1}^{k-1} L_{ks}^2}$\;
+    \For{$i = k + 1$ \KwTo $n$}{
+      $L_{ik} \leftarrow \dfrac{1}{L_{kk}}\left(A_{ik} - \sum_{s=1}^{k-1} L_{is} L_{ks}\right)$\;
+    }
+  }
+\end{algorithm}
+
+一旦完成上述分解，求解 $A x = b$ 便简化为依次求解两个三角方程组：
+\begin{enumerate}
+  \item \textbf{前代求解}：求解下三角方程组 $L y = b$ 得到中间向量 $y$；
+  \item \textbf{回代求解}：求解上三角方程组 $L\T x = y$ 得到最终解 $x$。
+\end{enumerate}
+
+与 LU 分解等通用矩阵分解方法相比，Cholesky 分解充分利用了矩阵 $A$ 的对称性与正定性，显著降低了计算开销与内存占用。当系统规模不太大，或者面对病态系统且需要高求解精度时，直接求解器得到了广泛应用。然而，对于超大规模或高度稀疏的线性系统（因子分解过程中产生大量\term{填充元}{fill-in}会导致内存与算力开销激增），通常更倾向于采用下一节讨论的迭代求解器。
+
+\section{基础迭代法}
+\label{sec:ch37-basic-iterative-methods}
+
+面对大型高度稀疏的线性系统时，直接求解器往往会因内存或计算复杂度限制而难以为继。此时，\term{基础迭代法}{basic iterative methods}提供了一条替代途径：通过构造一列逐步逼近真实解的近似解序列来求解方程组。本节介绍两种最基础的定常迭代方法：雅可比法与高斯-赛德尔法。
+
+\subsection{雅可比法}
+\label{subsec:ch37-jacobi}
+
+\term{雅可比法}{Jacobi method}是一种结构简洁、天然高度可并行的 $A x = b$ 求解方法。在每次迭代中，$x$ 的每个分量仅依赖上一轮迭代的旧值进行独立更新。将矩阵分裂为 $A = D + (L + U)$，其中 $D$ 为 $A$ 的对角部分，$L$ 为严格下三角部分，$U$ 为严格上三角部分，则矩阵形式的更新规则为：
+\begin{equation}
+  \label{eq: lec31:jacobi}
+  x^{(k+1)} = D\inv \bigl(b - (L + U)x^{(k)}\bigr),
+\end{equation}
+写成逐分量形式即为：
+\[
+  x_i^{(k+1)} = \frac{1}{A_{ii}} \left( b_i - \sum_{j \neq i} A_{ij} x_j^{(k)} \right), \quad i = 1, \dots, n.
+\]
+
+\begin{remark}[并行性]
+  在雅可比法中，所有分量 $x_i$ 都可以互不依赖地同时更新，因此非常适合在并行架构上高效执行。
+\end{remark}
+
+\subsection{高斯-赛德尔法}
+\label{subsec:ch37-gauss-seidel}
+
+\term{高斯-赛德尔法}{Gauss-Seidel method}对雅可比法做了改进：一旦某些分量完成了更新，便立即在同一轮迭代的后续计算中使用这些最新值。也就是说，新求出的每个 $x_i^{(k+1)}$ 会立刻参与本轮后续分量的更新。其前向更新规则为：
+\begin{equation}
+  \label{eq: lec31:forward_gs}
+  x^{(k+1)} = (D + L)\inv \bigl(b - U x^{(k)}\bigr),
+\end{equation}
+写成逐分量形式即为：
+\[
+  x_i^{(k+1)} = \frac{1}{A_{ii}} \left( b_i - \sum_{j=1}^{i-1} A_{ij} x_j^{(k+1)} - \sum_{j=i+1}^{n} A_{ij} x_j^{(k)} \right), \quad i = 1, \dots, n.
+\]
+类似地，也可以定义\textbf{后向高斯-赛德尔}（backward Gauss-Seidel）迭代，在每轮迭代中按下标从 $i = n$ 递减至 $1$ 的顺序反向扫描更新：
+\begin{equation}
+  \label{eq: lec31:backward_gs}
+  x^{(k+1)} = (D + U)\inv \bigl(b - L x^{(k)}\bigr),
+\end{equation}
+写成逐分量形式即为：
+\[
+  x_i^{(k+1)} = \frac{1}{A_{ii}} \left( b_i - \sum_{j=i+1}^{n} A_{ij} x_j^{(k+1)} - \sum_{j=1}^{i-1} A_{ij} x_j^{(k)} \right), \quad i = n, n-1, \dots, 1.
+\]
+
+\begin{remark}[串行更新]
+  由于在每轮迭代内部即时利用了最新信息，高斯-赛德尔法的收敛速度通常快于雅可比法；但其更新过程本质上是串行的。
+\end{remark}
+
+\subsection{收敛性分析}
+\label{subsec:ch37-convergence}
+
+雅可比法、前向高斯-赛德尔法与后向高斯-赛德尔法这三种方法均可统一写成如下不动点迭代形式：
+\begin{equation}
+  \label{eq: lec31:convergence_form}
+  x^{(k+1)} = G x^{(k)} + c,
+\end{equation}
+其中 $G$ 称为\term{迭代矩阵}{iteration matrix}。具体而言，三种方法对应的迭代矩阵分别为：
+\[
+  \begin{aligned}
+    G_{\mathrm{JA}}  &= I - D\inv A, \\
+    G_{\mathrm{FGS}} &= I - (D + L)\inv A, \\
+    G_{\mathrm{BGS}} &= I - (D + U)\inv A.
+  \end{aligned}
+\]
+这类定常迭代法的收敛性取决于迭代矩阵的\term{谱半径}{spectral radius} $\rho(G)$（即 $G$ 的所有特征值模的最大值）：迭代法对任意初值收敛当且仅当 $\rho(G) < 1$。
+
+保证雅可比法与高斯-赛德尔法均收敛的一个充分条件是矩阵 $A$ \term{严格对角占优}{strictly diagonally dominant}（即对所有 $i$ 均满足 $\abs{A_{ii}} > \sum_{j \neq i} \abs{A_{ij}}$）。此外，对于高斯-赛德尔法（以及引入松弛因子的逐次超松弛法 SOR 在适当松弛参数下），只要 $A$ 是对称正定（SPD）矩阵，也能严格保证收敛。
+
+\subsection{终止准则}
+\label{subsec:ch37-termination}
+
+在实际计算中，迭代方法不会无休止地运行，而是在解达到足够精度时终止。常用的终止准则包括：
+\begin{enumerate}
+  \item \textbf{基于残差}：对于给定容差 $\epsilon$，当残差范数满足 $\norm{r^{(k)}} = \norm{b - A x^{(k)}} < \epsilon$ 或相对残差满足 $\norm{r^{(k)}} / \norm{b} < \epsilon$ 时停止；
+  \item \textbf{基于解的变化量}：当相邻两步迭代解之差满足 $\norm{x^{(k+1)} - x^{(k)}} < \epsilon$ 或 $\norm{x^{(k+1)} - x^{(k)}} / \norm{x^{(k)}} < \epsilon$ 时停止，表明迭代已趋于收敛；
+  \item \textbf{最大迭代次数}：达到预设的迭代步数上限后强制停止，以防止无限循环。
+\end{enumerate}
+
+在工程实践中最常用的是基于相对残差的准则 $\norm{r^{(k)}} / \norm{b} < \epsilon$，因为它在消除问题量纲尺度影响的同时，直接度量了当前近似解对原线性方程组的满足程度。
+
+\section{共轭梯度法}
+\label{sec:ch37-conjugate-gradient}
+
+\term{共轭梯度法}{Conjugate Gradient, CG}是求解系数矩阵 $A$ 对称正定（SPD）的大型稀疏线性方程组 $A x = b$ 的强有力迭代算法。与雅可比法、高斯-赛德尔法等一般定常迭代法不同，共轭梯度法专为 SPD 矩阵量身打造（属于经典的\term{克雷洛夫子空间}{Krylov subspace}方法），已成为科学计算与数值仿真领域不可或缺的基石算法。
+
+\subsection{二次优化表述}
+\label{subsec:ch37-quadratic-opt}
+
+共轭梯度法可以优雅地理解为一个极小化如下二次目标函数的优化算法：
+\begin{equation}
+  \label{eq: lec31:cg_optimization}
+  f(x) = \frac{1}{2} x\T A x - b\T x,
+\end{equation}
+其中 $A$ 为 SPD 矩阵。不难验证，$f(x)$ 的唯一全局极小点恰为线性方程组 $A x = b$ 的解。
+
+经典的最速下降法沿负梯度方向 $-\grad f(x) = b - A x$ 更新 $x$，但当 $A$ 病态时，其收敛速度往往极为缓慢。共轭梯度法通过沿一组精心构造的搜索方向序列 $p^{(k)}$ 推进来克服这一局限：这些方向满足彼此 \term{$A$-共轭}{$A$-conjugate}（又称 $A$-正交），即对任意 $i \neq j$ 均有 ${p^{(i)}}\T A p^{(j)} = 0$。这一共轭性质保证了沿任一搜索方向已取得的极小化进展绝不会被后续迭代步破坏，从而使各个方向上的极小化彼此解耦独立。
+
+\subsection{线搜索}
+\label{subsec:ch37-cg-line-search}
+
+给定一组共轭方向序列 $p^{(0)}, p^{(1)}, p^{(2)}, \dots$，极小化该二次函数的问题便转化为寻找最优步长 $\alpha^{(i)}$，使得线性组合 $\sum_{i=0}^{n-1} \alpha^{(i)} p^{(i)}$ 逼近直至精确达到最优解 $x^*$。
+
+最直接的途径是\term{贪心线搜索}{greedy line search}：从初始点 $x^{(0)}$ 出发，选定搜索方向 $p^{(0)}$，关于步长 $\alpha^{(0)}$ 极小化一维函数 $f(x^{(0)} + \alpha^{(0)} p^{(0)})$。对于二次目标函数，该一维优化具有无需矩阵求逆的简洁闭式解：
+\[
+  \alpha^{(0)} = \frac{{p^{(0)}}\T (b - A x^{(0)})}{{p^{(0)}}\T A p^{(0)}}.
+\]
+其几何直觉十分清晰：从 $x^{(0)}$ 出发，沿选定方向 $p^{(0)}$ 前进至目标函数在该直线上取极小值的位置。虽然单步未必能直达全局极小点，但它严格保证了向最优解推进。
+
+随后递归重复上述过程：在新迭代点 $x^{(1)} = x^{(0)} + \alpha^{(0)} p^{(0)}$ 处选取下一个搜索方向 $p^{(1)}$，计算相应最优步长 $\alpha^{(1)}$ 并继续推进。一般迭代过程可归纳为：
+\begin{equation}
+  \label{eq: lec31:step_size}
+  \begin{aligned}
+    \alpha^{(i)} &= \frac{{p^{(i)}}\T r^{(i)}}{{p^{(i)}}\T A p^{(i)}}, \\
+    x^{(i+1)} &= x^{(i)} + \alpha^{(i)} p^{(i)}, \\
+    r^{(i+1)} &= r^{(i)} - \alpha^{(i)} A p^{(i)},
+  \end{aligned}
+\end{equation}
+其中 $p^{(0)}, p^{(1)}, p^{(2)}, \dots$ 为搜索方向序列，$r^{(i)} = b - A x^{(i)}$ 为第 $i$ 步的残差向量。注意残差无需从头重新计算矩阵-向量乘积 $A x^{(i+1)}$，而是可以利用递推关系直接更新：$r^{(i+1)} = b - A x^{(i+1)} = b - A(x^{(i)} + \alpha^{(i)} p^{(i)}) = r^{(i)} - \alpha^{(i)} A p^{(i)}$。在实际计算中，一旦 $\norm{r^{(i+1)}}$ 充分小（低于预设容差），便可提前终止迭代，从而获得更高的计算效率。
+
+\subsection{共轭方向}
+\label{subsec:ch37-conjugate-directions}
+
+搜索方向的选取直接决定了算法的性能。如果搜索方向序列 $p^{(0)}, p^{(1)}, p^{(2)}, \dots$ 选取不当，收敛就会非常缓慢；特别地，直接采用每步最速下降方向的梯度下降法在矩阵 $A$ 病态时会出现反复折返的慢收敛现象。
+
+相反，若选取彼此满足 $A$-共轭的方向序列：
+\begin{equation}
+  \label{eq:lec31:A-conjugate}
+  {p^{(i)}}\T A p^{(j)} = 0, \quad \forall i \neq j,
+\end{equation}
+算法便能展现出惊人的效率：不仅彻底消除了梯度下降的“锯齿形折返”（zigzagging）现象，而且在精确算术下至多经过 $n$ 步（$n$ 为线性系统维数）即可求得精确解。
+
+不失一般性，设初始猜测 $x^{(0)} = 0$，并取初始搜索方向 $p^{(0)}$ 为初始残差。由于 $x^{(0)} = 0$，$f$ 在 $x^{(0)}$ 处的梯度为 $A x^{(0)} - b = -b$，故取 $p^{(0)} = b$。后续搜索方向则依次构造为与此前所有方向保持 $A$-共轭。
+
+记第 $k$ 步的残差为 $r^{(k)}$：
+\begin{equation}
+  \label{eq:lec31:residual}
+  r^{(k)} = b - A x^{(k)}.
+\end{equation}
+注意 $r^{(k)}$ 恰好等于目标函数 $f$ 在 $x^{(k)}$ 处的负梯度，即标准梯度下降法在该点所取的搜索方向。
+
+为了构造共轭方向，我们要求每个新搜索方向 $p^{(k)}$ 由当前残差 $r^{(k)}$ 生成，同时与此前所有搜索方向 $p^{(0)}, p^{(1)}, \dots, p^{(k-1)}$ 保持 $A$-共轭。具体而言，从负梯度 $r^{(k)}$ 出发，利用 Gram-Schmidt 正交化过程在 $A$-内积意义下消去其在前序方向 $p^{(0)}, p^{(1)}, \dots, p^{(k-1)}$ 上的分量：
+\begin{equation}
+  \label{eq:lec31:conjugate_direction}
+  p^{(k)} = r^{(k)} - \sum_{i=0}^{k-1} \frac{{p^{(i)}}\T A r^{(k)}}{{p^{(i)}}\T A p^{(i)}} p^{(i)}.
+\end{equation}
+
+\subsection{算法化简}
+\label{subsec:ch37-algorithmic-simplification}
+
+表面上看，\cref{eq:lec31:conjugate_direction} 需要保存全部历史搜索方向；但实际上上述表达式可以大幅化简，最终导出极为精炼的共轭梯度法递推公式。化简的关键在于证明以下两组基本的正交关系。
+
+\paragraph{正交性质}
+首先建立如下两条核心正交关系：
+\begin{equation}
+  \label{eq:lec31:lemma}
+  {p^{(i)}}\T r^{(j)} = 0, \quad \forall i < j,
+\end{equation}
+\begin{equation}
+  \label{eq:lec31:lemma2}
+  {r^{(i)}}\T r^{(j)} = 0, \quad \forall i \neq j.
+\end{equation}
+
+\begin{proof}[证明思路]
+  由残差定义（\cref{eq:lec31:residual}）及残差递推更新式（\cref{eq: lec31:step_size}），可递归展开得到：
+  \[
+    r^{(j)} = r^{(j-1)} - \alpha^{(j-1)} A p^{(j-1)} = r^{(i)} - \sum_{k=i}^{j-1} \alpha^{(k)} A p^{(k)}.
+  \]
+  等式两边同左乘 ${p^{(i)}}\T$（做内积）：
+  \[
+    {p^{(i)}}\T r^{(j)} = {p^{(i)}}\T r^{(i)} - \sum_{k=i}^{j-1} \alpha^{(k)} {p^{(i)}}\T A p^{(k)}.
+  \]
+  根据 $A$-共轭性质（\cref{eq:lec31:A-conjugate}），求和式中所有 $k > i$ 的项均为零，仅保留 $k = i$ 一项；再代入步长公式 $\alpha^{(i)} = \frac{{p^{(i)}}\T r^{(i)}}{{p^{(i)}}\T A p^{(i)}}$，立即验证对任意 $i < j$ 均有 ${p^{(i)}}\T r^{(j)} = 0$。
+
+  至于第二条残差正交关系 ${r^{(i)}}\T r^{(j)} = 0$（不妨设 $i < j$）：由构造式（\cref{eq:lec31:conjugate_direction}）可知，前序方向子空间 $\operatorname{span}\{p^{(0)}, p^{(1)}, \dots, p^{(j-1)}\}$ 是由前序残差 $\{r^{(0)}, r^{(1)}, \dots, r^{(j-1)}\}$ 张成的同一克雷洛夫子空间，因此每个旧残差 $r^{(i)}$（$i < j$）均位于 $\operatorname{span}\{p^{(0)}, p^{(1)}, \dots, p^{(j-1)}\}$ 中；结合已证的\cref{eq:lec31:lemma}，即得 ${r^{(i)}}\T r^{(j)} = 0$（$\forall i \neq j$）。
+\end{proof}
+
+\paragraph{化简后的递推公式}
+利用上述正交性质，共轭方向构造式（\cref{eq:lec31:conjugate_direction}）可以得到极大的化简。首先，将\cref{eq:lec31:conjugate_direction} 两边与 $r^{(k)}$ 做内积，由于对所有 $i < k$ 均有 ${p^{(i)}}\T r^{(k)} = 0$，故有：
+\[
+  {p^{(k)}}\T r^{(k)} = {r^{(k)}}\T r^{(k)}.
+\]
+代入步长公式，即可将第 $k$ 步的步长简化为：
+\begin{equation}
+  \label{eq:lec31:simple_step_size}
+  \alpha^{(k)} = \frac{{r^{(k)}}\T r^{(k)}}{{p^{(k)}}\T A p^{(k)}}.
+\end{equation}
+
+接着考察共轭方向的更新式。利用矩阵 $A$ 的对称性以及残差更新关系 $A p^{(i)} = \frac{1}{\alpha^{(i)}}(r^{(i)} - r^{(i+1)})$，有：
+\[
+  \begin{aligned}
+    p^{(k+1)}
+    &= r^{(k+1)} - \sum_{i=0}^{k} \frac{{p^{(i)}}\T A r^{(k+1)}}{{p^{(i)}}\T A p^{(i)}} p^{(i)} \\
+    &= r^{(k+1)} - \sum_{i=0}^{k} \frac{{r^{(k+1)}}\T A p^{(i)}}{{p^{(i)}}\T A p^{(i)}} p^{(i)} \\
+    &= r^{(k+1)} - \sum_{i=0}^{k} \frac{{r^{(k+1)}}\T (r^{(i)} - r^{(i+1)})}{\alpha^{(i)} {p^{(i)}}\T A p^{(i)}} p^{(i)}.
+  \end{aligned}
+\]
+进一步应用残差正交关系（\cref{eq:lec31:lemma2}）与简化步长公式（\cref{eq:lec31:simple_step_size}），上式求和号中对所有 $i \le k$ 均有 ${r^{(k+1)}}\T r^{(i)} = 0$，且对所有 $i < k$ 均有 ${r^{(k+1)}}\T r^{(i+1)} = 0$，于是化简为：
+\[
+  \begin{aligned}
+    p^{(k+1)}
+    &= r^{(k+1)} + \sum_{i=0}^{k} \frac{{r^{(k+1)}}\T r^{(i+1)}}{\alpha^{(i)} {p^{(i)}}\T A p^{(i)}} p^{(i)} \\
+    &= r^{(k+1)} + \sum_{i=0}^{k} \frac{{r^{(k+1)}}\T r^{(i+1)}}{{r^{(i)}}\T r^{(i)}} p^{(i)} \\
+    &= r^{(k+1)} + \frac{{r^{(k+1)}}\T r^{(k+1)}}{{r^{(k)}}\T r^{(k)}} p^{(k)}.
+  \end{aligned}
+\]
+这一美妙的化简表明：计算新搜索方向 $p^{(k+1)}$ 时，无需存储全部历史方向，只需保留最近一步的搜索方向 $p^{(k)}$ 即可！
+
+\paragraph{最终算法}
+化简后的标准共轭梯度算法总结于\cref{alg:lec31:cg} 中（其中将迭代步标号记于下标位置）。
+
+\begin{algorithm}[htbp]
+  \caption{共轭梯度法（CG）}
+  \label{alg:lec31:cg}
+  \KwIn{对称正定矩阵 $A$，右端项 $b$，初始猜测 $x_0$，收敛容差 $\epsilon$}
+  \KwResult{$x_{k+1}$}
+  初始化 $x_0$（例如 $x_0 = 0$），$r_0 \leftarrow b - A x_0$，$p_0 \leftarrow r_0$\;
+  \For{$k = 0, 1, 2, \dots$}{
+    $\alpha_k \leftarrow \dfrac{r_k\T r_k}{p_k\T A p_k}$\;
+    $x_{k+1} \leftarrow x_k + \alpha_k p_k$\;
+    $r_{k+1} \leftarrow r_k - \alpha_k A p_k$\;
+    \If{$\norm{r_{k+1}} < \epsilon$}{
+      \textbf{break}\;
+    }
+    $\beta_k \leftarrow \dfrac{r_{k+1}\T r_{k+1}}{r_k\T r_k}$\;
+    $p_{k+1} \leftarrow r_{k+1} + \beta_k p_k$\;
+  }
+\end{algorithm}
+
+\subsection{预处理}
+\label{subsec:ch37-preconditioning}
+
+共轭梯度法的实际收敛速率从根本上由矩阵 $A$ 的\term{条件数}{condition number}决定。当 $A$ 病态（即条件数很大）时，CG 收敛可能显著放缓，需要经历大量迭代步才能达到可接受的精度。
+
+\term{预处理}{preconditioning}是通过将原线性系统变换为一个谱性质更加优良的等价系统来加速收敛的关键技术。其基本思想是改写并求解如下修正系统：
+\[
+  M\inv A x = M\inv b,
+\]
+其中 $M$ 是精心选取的对称正定\term{预处理器}{preconditioner}矩阵，它应当在近似 $A$ 的同时远比 $A$ 更容易求逆（即求解 $M z = r$ 的代价很低）。
+
+一种简单而实用的选择是\term{对角（雅可比）预处理器}{diagonal (Jacobi) preconditioner}，即仅提取 $A$ 的主对角线元素构成对角矩阵 $M = \diag(A)$。\term{预处理共轭梯度法}{Preconditioned Conjugate Gradient, PCG}随即在保持原 CG 算法简洁递推结构（同时在对称正定 $M$-内积下维持共轭性）的前提下求解变换后的系统。
+
+在实际计算中，预处理相当于在每次迭代中用 $M\inv$ 对残差进行缩放（计算预处理残差 $z_k = M\inv r_k$，并将内积 $r_k\T r_k$ 替换为 $r_k\T z_k$）；当 $M$ 为对角矩阵时，这一步的计算开销微乎其微。PCG 算法遵循与标准 CG 完全一致的迭代骨架，仅在预处理残差上运作，却往往能为病态线性系统带来大幅度的收敛加速。
+
+\section{小结}
+\label{sec:ch37-summary}
+
+本章系统探讨了求解基于优化的物理仿真中频繁出现的大型稀疏线性系统 $A x = b$（尤其是在牛顿类方法中计算搜索方向）的基础数值方法。
+
+我们首先明确了问题背景：在投影牛顿法的每次迭代中，都需要求解 $P p = -\grad E(x)$，其中 $P$ 通常是对称正定（SPD）代理矩阵。这使得线性方程组的高效求解成为优化时间积分器的核心性能瓶颈。
+
+直接求解器通过矩阵因子分解给出精确解：对于 SPD 系统，Cholesky 分解 $A = L L\T$ 将原问题归结为前代与回代两次三角方程组求解。尽管直接法稳健且精度高，但面对超大规模系统时会受限于填充元带来的内存与计算开销。
+
+迭代求解器为大型稀疏系统提供了可扩展的替代方案。基础定常迭代法包括天然适合并行的雅可比法，以及收敛更快但更新串行的高斯-赛德尔法；当相应迭代矩阵的谱半径小于 $1$ 时，两者均保证收敛。共轭梯度法（CG）则是专门针对 SPD 系统的更高效克雷洛夫子空间方法：它通过构造彼此 $A$-共轭的搜索方向确保每步极小化进展绝不倒退，并借助残差正交性质将迭代化简为极低开销的短递推形式。在精确算术下 CG 至多 $n$ 步收敛；而在实际大规模计算中，结合预处理技术（PCG）往往只需远少于 $n$ 的迭代步数即可快速收敛。
+
+直接法与迭代法之间的取舍取决于问题规模、稀疏结构以及精度需求：直接法在需要高精度求解的中等规模（或高度病态）问题上表现优异，而以预处理共轭梯度法为代表的迭代法则在大规模高分辨率物理仿真中不可或缺。

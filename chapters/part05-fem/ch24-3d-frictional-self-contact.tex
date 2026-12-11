@@ -1,0 +1,136 @@
+\chapter{三维摩擦自接触}
+\label{ch:3d-frictional-self-contact}
+
+在三维空间中，以三角形网格表示的固体边界曲面之间的接触可以归结为两类基本几何图元对：\term{点-三角形}{point-triangle, PT}接触对与\term{边-边}{edge-edge, EE}接触对。从几何直觉上看，二维折线边界上的“点-边”接触对可直接推广为三维曲面网格上的“点-三角形”接触对；然而在三维空间中，即便严格阻止了所有顶点穿透三角形面的点-三角形交叉，两个三角形网格的棱边仍可能在没有任何顶点穿过对方三角面的情况下彼此刺入穿透！因此，在三维接触建模中必须同时引入边-边接触对——当表面网格分辨率不够稠密时，这一点尤为关键。
+
+\section{障碍势能与距离函数}
+\label{sec:ch24-barrier-and-dist}
+
+在表面三角形网格离散下，连续介质设定中的自接触障碍势能（\cref{eq:lec18:barrier_potential}）首先可沿点-三角形距离路径近似如下：
+\begin{equation}
+  \label{eq:lec24:tri_disc_barrier_pot}
+  \begin{aligned}
+    &\int_{\Gamma_C} \frac{1}{2}\, b\!\left(\min_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX) \\
+    \approx{}& \int_{\Gamma_C} \frac{1}{2}\, b\!\left(\min_{e \in \mathcal{T} - I(\vX)} \min_{\vX_2 \in e} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX) \\
+    ={}& \int_{\Gamma_C} \frac{1}{2}\, b\!\left(\min_{e \in \mathcal{T} - I(\vX)} d^{\mathrm{PT}}\bigl(\vx(\vX, t), e\bigr),\ \hat{d}\right) \dd s(\vX) \\
+    ={}& \int_{\Gamma_C} \frac{1}{2} \max_{e \in \mathcal{T} - I(\vX)} b\!\left(d^{\mathrm{PT}}\bigl(\vx(\vX, t), e\bigr),\ \hat{d}\right) \dd s(\vX),
+  \end{aligned}
+\end{equation}
+其中 $\mathcal{T}$ 表示全体表面三角形的集合，$I(\vX)$ 表示包含物质点 $\vX$ 的邻接表面三角形集合，$d^{\mathrm{PT}}$ 为点-三角形无符号距离（第三个等号利用了障碍函数 $b(\cdot, \hat{d})$ 关于距离的单调递减性）。进一步用求和算子近似 $\max$ 算子，并选取表面网格节点 $\hat{a}$ 作为面积分求积点，可得点-三角形离散障碍势能：
+\begin{equation}
+  \label{eq:lec23:barrier_discrete}
+  \begin{aligned}
+    &\int_{\Gamma_C} \frac{1}{2} \max_{e \in \mathcal{T} - I(\vX)} b\bigl(d^{\mathrm{PT}}(\vx(\vX, t), e), \hat{d}\bigr) \dd s(\vX) \\
+    \approx{}& \int_{\Gamma_C} \frac{1}{2} \sum_{e \in \mathcal{T} - I(\vX)} b\bigl(d^{\mathrm{PT}}(\vx(\vX, t), e), \hat{d}\bigr) \dd s(\vX) \\
+    \approx{}& \sum_{\hat{a}} \frac{1}{2} w_{\hat{a}} \sum_{e \in \mathcal{T} - I(\vX_{\hat{a}})} b\bigl(d^{\mathrm{PT}}(\vx_{\hat{a}}, e), \hat{d}\bigr),
+  \end{aligned}
+\end{equation}
+其中 $w_{\hat{a}} = \hat{d}\,\frac{1}{3}\sum_{j \in I(\vX_{\hat{a}})} A_j$ 为节点求积权重，$A_j$ 为与表面节点 $\hat{a}$ 相邻接的第 $j$ 个表面三角形在参考构型下的面积。
+
+现在回到\cref{eq:lec24:tri_disc_barrier_pot} 的第二行：如果我们转而仅利用表面网格棱边集合 $\mathcal{E}$ 上的点来近似最短接触距离，则有：
+\[
+  \begin{aligned}
+    &\int_{\Gamma_C} \frac{1}{2}\, b\!\left(\min_{\vX_2 \in \Gamma_C - \mathcal{N}(\vX)} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX) \\
+    \approx{}& \int_{\Gamma_C} \frac{1}{2}\, b\!\left(\min_{e \in \mathcal{E} - I(\vX)} \min_{\vX_2 \in e} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX) \\
+    ={}& \int_{\Gamma_C} \frac{1}{2} \max_{e \in \mathcal{E} - I(\vX)} b\!\left(\min_{\vX_2 \in e} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX).
+  \end{aligned}
+\]
+接着，在每条表面边 $e_1 \in \mathcal{E}$ 上各选取一个特殊求积点 $\vX_{e_1}$（将面积分按每条边分摊邻接三角形面积的三分之一），并同样用求和算子近似 $\max$ 算子，可得：
+\[
+  \begin{aligned}
+    &\int_{\Gamma_C} \frac{1}{2} \max_{e \in \mathcal{E} - I(\vX)} b\!\left(\min_{\vX_2 \in e} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \dd s(\vX) \\
+    \approx{}& \sum_{e_1 \in \mathcal{E}} \frac{1}{2} w_{e_1} \sum_{e \in \mathcal{E} - I(\vX_{e_1})} b\!\left(\min_{\vX_2 \in e} \norm{\vx(\vX_{e_1}, t) - \vx(\vX_2, t)},\ \hat{d}\right),
+  \end{aligned}
+\]
+其中 $w_{e_1} = \hat{d}\,\frac{1}{3}\sum_{j \in I(e_1)} A_j$ 为表面边 $e_1$ 的求积权重，$A_j$ 为与边 $e_1$ 相邻接的表面三角形 $j$ 的参考面积。更进一步，如果我们总是自适应地将求积点 $\vX_{e_1}$ 选为边 $e_1$ 上距离另一条边上点 $\vX_2$ 最近的点，便自然导出边-边离散障碍势能：
+\begin{equation}
+  \label{eq:lec24:edge_barrier}
+  \begin{aligned}
+    &\sum_{e_1 \in \mathcal{E}} \frac{1}{2} w_{e_1} \sum_{e \in \mathcal{E} - I(\vX_{e_1})} b\!\left(\min_{\vX_2 \in e} \norm{\vx(\vX_{e_1}, t) - \vx(\vX_2, t)},\ \hat{d}\right) \\
+    \approx{}& \sum_{e_1 \in \mathcal{E}} \frac{1}{2} w_{e_1} \sum_{e \in \mathcal{E} - \mathcal{N}(e_1)} b\!\left(\min_{\vX_2 \in e,\ \vX \in e_1} \norm{\vx(\vX, t) - \vx(\vX_2, t)},\ \hat{d}\right) \\
+    ={}& \sum_{e_1 \in \mathcal{E}} \frac{1}{2} w_{e_1} \sum_{e \in \mathcal{E} - \mathcal{N}(e_1)} b\bigl(d^{\mathrm{EE}}(e, e_1), \hat{d}\bigr),
+  \end{aligned}
+\end{equation}
+其中 $\mathcal{N}(e_1)$ 表示与表面边 $e_1$ 共享顶点的所有邻接表面边以及 $e_1$ 自身构成的集合，$d^{\mathrm{EE}}(e, e_1)$ 为两条线段之间的边-边无符号距离。对于\cref{eq:lec24:edge_barrier} 中对全体表面边对的双重求和，若在实际实现中仅遍历满足索引序 $e_1 < e$（或 $e_1 > e$）的无序边对（采用对称化边权重 $\frac{1}{2}(w_{e_1} + w_e)$，在均匀网格下即等同于单边权重），则式中的系数 $\frac{1}{2}$ 即可一并省去。
+
+至此，我们得到了三维表面障碍势能的两种互补离散形式：点-三角形项（\cref{eq:lec23:barrier_discrete}）与边-边项（\cref{eq:lec24:edge_barrier}）。在实际仿真中，为了同时杜绝点穿面与边穿边两类穿透，可以将这两项做凸线性组合（组合系数通常可直接取为 $1/2$，或直接叠加带各自面积分摊权重的激活图元对）。
+
+至于三维点-三角形距离 $d^{\mathrm{PT}}$ 与边-边距离 $d^{\mathrm{EE}}$ 的具体求值，两者本质上都是具备闭合解析解的低维约束极小化问题，因此与二维点-边距离（\cref{eq:lec21:pw_pe_dist}）一样可表示为分段光滑函数。例如对于点-三角形距离，只需判断空间点在三角形所在平面上的正交投影落入三角形平面划分的哪一个 Voronoi 区域（面内部、三条边外侧或三个顶点外侧扇区），即可直接确定对应的解析距离分支（点-平面、点-线段或点-点距离）。
+
+\begin{definition}[三维点-三角形距离]
+  \label{def:lec24:pt_dist}
+  空间点 $\vx_p$ 到三个顶点分别为 $\vx_{t1}$、$\vx_{t2}$ 与 $\vx_{t3}$ 的三角形之间的无符号距离定义为如下约束优化问题的最优值（达到该极小值的最优解 $(\beta_1^*, \beta_2^*)$ 即为最近点的重心坐标参数，原书亦直接写作 $\argmin_{\beta_1, \beta_2}$）：
+  \[
+    \begin{aligned}
+      \min_{\beta_1, \beta_2}\quad &\norm[\big]{\vx_p - \bigl(\vx_{t1} + \beta_1(\vx_{t2} - \vx_{t1}) + \beta_2(\vx_{t3} - \vx_{t1})\bigr)} \\
+      \text{s.t.}\quad &\beta_1 \ge 0,\ \beta_2 \ge 0,\ \beta_1 + \beta_2 \le 1.
+    \end{aligned}
+  \]
+\end{definition}
+
+\begin{definition}[三维边-边距离]
+  \label{def:lec24:ee_dist}
+  端点为 $\vx_{e1a}$、$\vx_{e1b}$ 的第一条边与端点为 $\vx_{e2a}$、$\vx_{e2b}$ 的第二条边之间的无符号距离定义为如下约束优化问题的最优值（达到该极小值的最优参数对 $(\beta_1^*, \beta_2^*)$ 同样由 $\argmin_{\beta_1, \beta_2}$ 给出）：
+  \[
+    \begin{aligned}
+      \min_{\beta_1, \beta_2}\quad &\norm[\big]{\vx_{e1a} + \beta_1(\vx_{e1b} - \vx_{e1a}) - \bigl(\vx_{e2a} + \beta_2(\vx_{e2b} - \vx_{e2a})\bigr)} \\
+      \text{s.t.}\quad &\beta_1, \beta_2 \in [0, 1].
+    \end{aligned}
+  \]
+\end{definition}
+
+\begin{remark}[三维距离函数的光滑性]
+  \label{rem:lec24:smoothness}
+  值得注意的是，三维点-三角形距离（在非零距离处）处处至少具备 $C^1$ 连续性：即使点在三角形平面上的投影恰好跨越分段函数的区域分界线（如三角形的棱边或顶点法锥边界），距离函数关于节点位置的梯度依然存在且连续过渡。
+
+  然而，对于三维边-边距离，当两条空间线段趋于\textbf{平行}（且发生最近点位于线段内部与位于端点的退化切换）时，相邻分段区域上的距离表达式梯度并不一致，导致边-边距离函数在平行构型处仅具备 $C^0$ 连续性！为了消除这一梯度不连续奇异性，IPC~\cite{li2020incremental} 提出在边-边障碍能量密度函数前乘以一个光滑的\term{磨光因子}{mollifier}（以两棱边叉积模长平方与边长乘积平方之比构造的分段多项式）：当两条边趋于平行时，该磨光因子连同其导数光滑地衰减至零（此时平行边之间的防穿透保护由其端点参与的点-三角形接触对自然接管），从而使总障碍势能在全构型空间恢复严格的 $C^1$（乃至二阶导分片良定义）光滑性，确保基于梯度的二阶牛顿优化算法能够继续高效、稳健地求解。
+\end{remark}
+
+\section{碰撞检测}
+\label{sec:ch24-collision-detection}
+
+进入三维空间后，由于表面三角形网格所包含的顶点、棱边与三角面图元数量远超二维折线，碰撞检测的计算开销会急剧攀升。幸运的是，借助\term{空间哈希}{spatial hashing}与\term{包围体层次结构}{bounding volume hierarchies, BVH}等空间加速数据结构，我们可以在粗测阶段高效地剔除绝大部分不相交的远距离图元对，大幅缩减候选接触对规模，从而使距离障碍求值与连续碰撞检测（CCD）在大规模三维场景中依然保持高效可控。
+
+\subsection{空间哈希}
+
+空间哈希的核心思想是将三维空间划分为均匀的笛卡尔背景网格（并通过哈希表仅按需存储非空网格单元），为每个网格单元关联一个动态数组，用以记录轴对齐包围盒（AABB）与该网格单元相交的所有几何图元索引。当需要查询某个给定图元 $A$（例如一个表面顶点或一条运动棱边）周围的邻近图元时，只需找出与 $A$ 的包围盒相交的若干背景网格单元，并汇总取出这些单元内登记的图元索引即可。这一空间局部化检索确保了后续精测阶段仅对真正彼此靠近的局部图元对执行精确距离计算或 CCD 求根，彻底避免了遍历全部图元对的 $O(N^2)$ 双重嵌套循环。
+
+\subsection{包围体层次结构（BVH）}
+
+包围体层次结构（BVH）是粗测阶段碰撞检测的另一类经典高效数据结构。它按照空间邻近性自底向上（或自顶向下）将表面几何图元组织成一棵层次化的包围盒树：父节点的包围盒严格包络其所有子节点的包围盒。在检测潜在碰撞时，如果查询包围盒与某个内部节点的包围盒不相交，便可一步剪枝跳过该节点整棵子树下的所有图元，从而在对数级平均复杂度下高效缩小碰撞搜索空间。
+
+\subsection{自适应连续碰撞检测（ACCD）}
+
+我们在\cref{sec:ch21-ccd} 中详细介绍的自适应连续碰撞检测（Adaptive Continuous Collision Detection, ACCD）算法无需依赖高次多项式求根，因而可以直接推广应用于三维场景：只需将其中底层的无符号距离计算模块替换为三维点-三角形距离与三维边-边距离即可在机器精度内稳健地给出无穿透线搜索步长下界。
+
+\subsection{粗测阶段碰撞检测}
+
+在每次牛顿迭代计算障碍势能的函数值、梯度与海森矩阵之前，同样有必要先行收集距离可能小于阈值 $\hat{d}$ 的邻近候选图元对集合（即将各图元的静态包围盒向外膨胀 $\hat{d}/2$ 后检测包围盒重叠），再对候选对计算精确距离以筛选出真正激活（$d < \hat{d}$）的接触对。这一初筛步骤属于\term{粗测阶段碰撞检测}{broad-phase collision detection}（同理，CCD 中则对起点至终点扫掠轨迹的包围盒做粗测重叠查询），利用空间哈希或 BVH 均可实现极高吞吐率的并行加速。
+
+通过将上述空间加速结构全面引入粗测阶段，我们将昂贵的精确几何距离、导数与连续碰撞检测严格限制在规模很小的邻近候选图元子集上，从而显著降低了三维接触仿真的整体计算负担。
+
+\section{摩擦接触}
+\label{sec:ch24-friction}
+
+三维半隐式摩擦自接触的建模与实现同二维情形（\cref{ch:2d-frictional-self-contact}）高度相似，最主要的区别仅在于参与接触的几何图元对类型由二维的点-边对变为三维的点-三角形对与边-边对。相应地，最近点的重心坐标插值参数由一维标量 $r$ 扩展为二维参数 $(\beta_1, \beta_2)$——即\cref{def:lec24:pt_dist} 与\cref{def:lec24:ee_dist} 中极小化问题在上一时间步构型 $\xn$ 处取得的最优参数 $(\beta_1^n, \beta_2^n)$。
+
+具体而言，对于激活的点-三角形摩擦对 $(p, t_1, t_2, t_3)$，相对速度中间变量由四个节点速度按冻结重心坐标线性组合为
+\[
+  \hat{\vv}_k = \vv_p - \bigl((1 - \beta_1^n - \beta_2^n)\vv_{t1} + \beta_1^n \vv_{t2} + \beta_2^n \vv_{t3}\bigr);
+\]
+对于激活的边-边摩擦对 $(e_{1a}, e_{1b}, e_{2a}, e_{2b})$（需乘以与法向障碍一致的平行边磨光因子于 $\lambda_k^n$ 中），相对速度中间变量则写为
+\[
+  \hat{\vv}_k = \bigl((1 - \beta_1^n)\vv_{e1a} + \beta_1^n \vv_{e1b}\bigr) - \bigl((1 - \beta_2^n)\vv_{e2a} + \beta_2^n \vv_{e2b}\bigr).
+\]
+随后左乘三维切平面投影矩阵 $\mI_3 - \vn^n (\vn^n)\T$ 得到半隐式切向滑移速度 $\bar{\vv}_k$，后续磨光摩擦势能 $P_f(x)$、梯度与海森矩阵的链式求导法则均保持不变，仅局部节点耦合块由二维点-边对的 $3$ 个节点（$6 \times 6$ 矩阵）自然扩展为三维四节点图元对的 $4$ 个节点（$12 \times 12$ 矩阵）。
+
+\section{小结}
+\label{sec:ch24-summary}
+
+本章梳理了基于增量势接触（IPC）框架实现三维无穿透摩擦自接触的核心技术细节。
+
+在三维三角形表面网格上，法向距离与切向摩擦相对速度的计算均围绕\textbf{点-三角形}（PT）与\textbf{边-边}（EE）两类基本图元对展开，这是二维折线边界上点-边接触对向三维空间的完备几何推广。
+
+针对三维边-边距离在两条边趋于平行时仅具有 $C^0$ 连续性（梯度发生跳变）的几何退化问题，必须在边-边障碍能量密度函数上额外乘以一个在平行构型处光滑衰减至零的磨光函数（mollifier），使总障碍势能处处恢复 $C^1$ 连续性，从而保证基于梯度的二阶优化求解器能够稳定收敛。
+
+最后，由于三维场景中的表面图元对组合数急剧增长，工程实现中必须在粗测阶段引入空间哈希（spatial hashing）或包围体层次结构（BVH）等空间数据结构对候选接触对进行高效过滤，再对筛选出的局部邻近图元对执行精确距离求导或自适应连续碰撞检测（ACCD）。

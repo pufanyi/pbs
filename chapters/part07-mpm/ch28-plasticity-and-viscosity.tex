@@ -1,0 +1,105 @@
+\chapter{超越弹性：塑性与黏性}
+\label{ch:plasticity-and-viscosity}
+
+\noindent{\small\color{AcademicMuted}\textit{* 本章原作者：\href{https://changyu.io/}{Chang Yu}（加州大学洛杉矶分校）}}
+
+\medskip
+
+在基于物理的仿真中，\term{连续介质假设}{continuum assumption}使我们能够借助统一的控制方程框架对自然界中形态各异、力学行为丰富的材料进行建模。尽管\textbf{超弹性}（hyperelasticity）为橡胶、软组织等在卸载后能够恢复初始静止形状的材料提供了简洁而优美的数学模型，但它仅涵盖了真实物理世界中丰富材料现象的一小部分。
+
+自然界与日常生活中的众多材料——包括\textbf{沙土}、\textbf{积雪}、\textbf{泥浆}、\textbf{金属}、\textbf{泡沫}以及\textbf{断裂固体}——在受力过程中会表现出纯弹性模型无法刻画的不可逆形变、能量耗散乃至类流体流动行为。要模拟这些材料，本构模型必须引入刻画永久形变的\term{塑性}{plasticity}以及刻画应变率相关应力响应的\term{黏性}{viscosity}。
+
+\textbf{弹性}与\textbf{塑性}的核心差异在于材料储存与耗散能量的方式：弹性形变是可逆且能量守恒的；而塑性形变是\textbf{不可逆}的，受特定材料的\textbf{屈服准则}（yield criteria）支配，并通过材料微观内部结构的重排产生\textbf{能量耗散}。
+
+物质点法（MPM）天然契合塑性与黏性材料的数值仿真：它无需固定网格即可支持极端大形变、依赖历史路径的状态演化以及局部非弹性流动，彻底避免了传统网格方法在模拟大塑性流动时常见的网格缠结、单元翻转以及网格重划分（remeshing）伪影。
+
+在本章接下来的内容中，我们将系统介绍如何在 MPM 仿真中引入塑性与黏性机制：首先在\cref{sec:ch28-disc-plastic-flow}中阐述塑性流动的离散化方法以及不可逆形变的数学表示；随后在\cref{sec:ch28-yield-criterion}中说明如何施加材料特定的屈服条件，并通过返回映射（return mapping）将弹性形变严格约束在物理可行域之内。
+
+\section{塑性流动的离散化}
+\label{sec:ch28-disc-plastic-flow}
+
+在有限变形连续介质力学与 MPM 中，我们通过对总形变梯度 $\mF$ 实施\term{弹塑性乘法分解}{multiplicative elastoplastic decomposition}来引入塑性：
+\[
+  \mF = \mF_{\mathrm{E}}\, \mF_{\mathrm{P}}.
+\]
+其中 $\mF_{\mathrm{P}}$ 表示从初始静止构型累积至今的不可逆塑性形变，而 $\mF_{\mathrm{E}}$ 则刻画相对于该塑性形变后中间静止构型的可恢复弹性形变（见\cref{fig:lec27:decomposition_of_deformation_gradient}）。
+
+这一乘法分解将材料的整体形变响应清晰地拆分为两部分：
+\begin{itemize}
+  \item \textbf{塑性部分} $\mF_{\mathrm{P}}$：记录永久性的形状改变（例如将一根直金属杆弯折成螺旋弹簧的永久弯曲过程）；
+  \item \textbf{弹性部分} $\mF_{\mathrm{E}}$：记录相对于这一新静止形状的当前弹性形变（例如将该弹簧轻微压缩后仍可回弹的部分）。
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{0.76\textwidth}{!}{\input{figures/ch28/decomposition_of_deformation_gradient.tikz}}
+  \caption[形变梯度的弹塑性乘法分解]{\textbf{形变梯度的弹塑性乘法分解。}总形变梯度 $\mF$ 分解为累积永久形变的塑性部分 $\mF_{\mathrm{P}}$ 与相对于塑性更新后静止构型的可恢复弹性部分 $\mF_{\mathrm{E}}$。}
+  \label{fig:lec27:decomposition_of_deformation_gradient}
+\end{figure}
+
+材料的内部应力完全由弹性形变梯度 $\mF_{\mathrm{E}}$ 代入超弹性本构模型计算得到。当弹性应力超过材料所能承受的特定屈服极限时，便会触发\term{塑性流动}{plastic flow}，通过演化 $\mF_{\mathrm{P}}$（并相应回缩 $\mF_{\mathrm{E}}$）使应力始终保持在屈服面之内。
+
+\begin{definition}[屈服面]
+  \label{def:lec17:yield_surface}
+  我们在由弹性形变梯度 $\mF_{\mathrm{E}}$ 导出的\term{基尔霍夫应力}{Kirchhoff stress} $\tensor{\tau}$ 上定义\term{屈服条件}{yield condition}：
+  \[
+    y(\tensor{\tau}) \le 0.
+  \]
+  该可行域的边界 $y(\tensor{\tau}) = 0$ 称为\term{屈服面}{yield surface}。一旦试探弹性应力超出屈服面（即 $y(\tensor{\tau}) > 0$），材料便触发塑性流动以恢复应力的物理可容许性。
+\end{definition}
+
+通过仅由 $\mF_{\mathrm{E}}$ 计算应力并在塑性流动下演化 $\mF_{\mathrm{P}}$，这一理论框架干净利落地实现了可恢复弹性形变与永久塑性形变的解耦。
+
+\section{屈服条件与返回映射}
+\label{sec:ch28-yield-criterion}
+
+为了在离散时间步与离散空间粒子上严格施加屈服条件与塑性流动法则，我们采用一种称为\term{返回映射}{return mapping}的投影算法：它在每个时间步修正试探弹性形变梯度，使修正后对应的弹性应力重新满足屈服条件 $y(\tensor{\tau}) \le 0$。
+
+\subsection{返回映射}
+\label{subsec:ch28-return-mapping}
+
+记 $\mF_{\mathrm{tr}}$ 为粒子状态更新阶段（\cref{sec:ch27-particle-state-update}）假定本步增量全为弹性形变所算得的\term{试探弹性形变梯度}{trial elastic deformation gradient}（尚未施加塑性修正）。如果由 $\mF_{\mathrm{tr}}$ 计算出的试探应力落在屈服面\textbf{内部}（或边界上），则说明本时间步的形变完全处于弹性范围内，无需作任何修正（直接令 $\mF_{\mathrm{E}}^{n+1} = \mF_{\mathrm{tr}}$）。
+
+反之，如果试探应力落在屈服面\textbf{外部}，我们就对试探弹性状态施加返回映射修正，沿着塑性流动法则（plastic flow rule）所规定的方向，将 $\mF_{\mathrm{tr}}$ 所诱导的应力投影回屈服面上。我们将返回映射的结果记作：
+\[
+  \mF_{\mathrm{E}}^{n+1} = \mathcal{Z}(\mF_{\mathrm{tr}}),
+\]
+其中 $\mathcal{Z}(\cdot)$ 称为\term{返回映射算子}{return mapping operator}，它依据具体材料模型的本构关系与屈服面几何形状对弹性预测值进行修正。由于在 MPM 中内力仅依赖于弹性形变梯度 $\mF_{\mathrm{E}}$，对于各向同性材料，通常只需在每颗粒子上显式追踪并修正 $\mF_{\mathrm{E}}^{n+1}$ 即可。
+
+在实际实现中，对于 von Mises 或 Drucker-Prager 等几何结构规则的经典屈服准则，返回映射算子 $\mathcal{Z}(\cdot)$ 可以直接写出闭合解析表达式；而对于复杂的各向异性或硬化屈服面，则可通过局部牛顿法等数值求根器迭代求解。
+
+\begin{example}[对数应变表述下的 von Mises 屈服准则]
+  \label{exp:lec27:von_mises_log_strain}
+  在基于对数应变（Hencky 应变）的各向同性塑性模型中，返回映射可以在奇异值分解（SVD）对角化后的主伸长空间中简洁地解析完成。设第 $n+1$ 步的总形变梯度奇异值分解为 $\mF^{n+1} = \mU \mSigma \mV\T$，并记粒子存储的上一时刻塑性对数应变为 $\tensor{\sigma}_p^n$。首先计算试探弹性主伸长与试探对数应变：
+  \[
+    \mSigma_{\mathrm{tr}} = \mSigma \bigl( \exp(\tensor{\sigma}_p^n) \bigr)\inv, \qquad
+    \tensor{\epsilon}_{\mathrm{tr}} = \log(\mSigma_{\mathrm{tr}}).
+  \]
+  提取试探对数应变的偏量部分（deviatoric log strain，设空间维数为 $d$）：
+  \[
+    \tensor{\epsilon}_{\mathrm{dev}} = \tensor{\epsilon}_{\mathrm{tr}} - \frac{1}{d} \tr(\tensor{\epsilon}_{\mathrm{tr}})\, \mI.
+  \]
+  检验屈服条件：若偏应变范数超出屈服阈值 $\norm{\tensor{\epsilon}_{\mathrm{dev}}} > \sqrt{2/3}\, \epsilon_Y$（其中 $\epsilon_Y$ 为对数应变屈服极限），则执行\term{径向返回}{radial return}投影：
+  \[
+    \tensor{\epsilon}_{\mathrm{dev}}^{n+1} = \left( 1 - \frac{ \norm{\tensor{\epsilon}_{\mathrm{dev}}} - \sqrt{2/3}\, \epsilon_Y }{ \norm{\tensor{\epsilon}_{\mathrm{dev}}} } \right) \tensor{\epsilon}_{\mathrm{dev}}
+    = \frac{\sqrt{2/3}\, \epsilon_Y}{\norm{\tensor{\epsilon}_{\mathrm{dev}}}}\, \tensor{\epsilon}_{\mathrm{dev}}
+  \]
+  （若 $\norm{\tensor{\epsilon}_{\mathrm{dev}}} \le \sqrt{2/3}\, \epsilon_Y$，则保持 $\tensor{\epsilon}_{\mathrm{dev}}^{n+1} = \tensor{\epsilon}_{\mathrm{dev}}$ 不变）。由于 von Mises 塑性流动保持体积不变（纯剪切塑性），加上原有的体积应变部分即可得到修正后的弹性对数应变：
+  \[
+    \tensor{\epsilon}_{\mathrm{log}}^{n+1} = \tensor{\epsilon}_{\mathrm{dev}}^{n+1} + \frac{1}{d} \tr(\tensor{\epsilon}_{\mathrm{tr}})\, \mI.
+  \]
+  随后取指数恢复更新后的弹性主伸长，并同步更新累积塑性对数应变：
+  \[
+    \mSigma_{\mathrm{E}}^{n+1} = \exp\bigl(\tensor{\epsilon}_{\mathrm{log}}^{n+1}\bigr), \qquad
+    \tensor{\sigma}_p^{n+1} = \log(\mSigma) - \log\bigl(\mSigma_{\mathrm{E}}^{n+1}\bigr),
+  \]
+  最后旋转回物理空间重构更新后的弹性形变梯度：
+  \[
+    \mF_{\mathrm{E}}^{n+1} = \mU \mSigma_{\mathrm{E}}^{n+1} \mV\T.
+  \]
+\end{example}
+
+\section{小结}
+\label{sec:ch28-summary}
+
+本章介绍了如何在物质点法（MPM）框架中通过形变梯度的弹塑性乘法分解 $\mF = \mF_{\mathrm{E}} \mF_{\mathrm{P}}$ 引入塑性材料行为：材料内部应力仅由可恢复的弹性分量 $\mF_{\mathrm{E}}$ 计算，而不可逆的塑性分量 $\mF_{\mathrm{P}}$ 则在塑性流动下演化以满足材料特定的屈服准则。通过在主应变空间执行返回映射（return mapping）投影算法，试探应力状态被严格拉回屈服面以内，从而在离散时间积分中稳健、高效地实现了不可逆塑性大形变仿真。至于率相关的黏塑性扩展及其代码实现，我们将在\cref{sec:ch31-2d-viscoplastic-bars} 的案例研究中进一步具体展开。

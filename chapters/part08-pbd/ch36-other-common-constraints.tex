@@ -1,0 +1,183 @@
+\chapter{其他常见约束}
+\label{ch:other-common-constraints}
+
+正如前面几个案例研究章节所展示的那样，我们可以设计出丰富多样的约束形式，从而在同一个基础求解器中模拟截然不同的物理动力学行为。本章将介绍在 PBD 仿真器中常见的另外几类重要约束。
+
+\section{碰撞约束}
+\label{sec:ch36-collision-constraints}
+
+在任何物理仿真中，防止物体之间发生相互穿透都是获得合理结果的首要前提。基于位置的动力学为此提供了一种统一的解决方案：碰撞不再被当作涉及冲量或罚力的独立后处理步骤，而是像增量势接触（IPC，见\cref{ch:distance-barrier}）~\cite{li2020incremental}那样表述为\term{单边不等式约束}{unilateral inequality constraints}，并直接集成到核心 PBD 求解循环之中。
+
+\subsection{三角形自碰撞}
+\label{subsec:ch36-triangle-self-collisions}
+
+对于布料或其他可变形曲面等薄壳物体，一个核心挑战是处理\term{自碰撞}{self-collision}，即物体在折叠时与自身其他部位发生的接触交互。最常见的情形是网格某一部分的一个顶点穿透了另一部分的一个三角形。这种交互可通过一个同时涉及全部四个参与粒子的单边约束来建模。
+
+考虑位置为 $\vq$ 的一个顶点与三个顶点分别为 $\vp_1, \vp_2, \vp_3$ 的三角形。通过设定顶点到三角形平面的最小分离距离（即厚度 $h$），可将碰撞约束表述为如下单边不等式约束函数：
+\begin{equation}
+  \label{eq:collision:vertex_triangle_constraint}
+  C(\vq, \vp_1, \vp_2, \vp_3) = (\vq - \vp_1) \cdot \vn - h \ge 0,
+\end{equation}
+其中 $\vn = (\vp_{2,1} \times \vp_{3,1}) / \norm{\vp_{2,1} \times \vp_{3,1}}$（记边向量 $\vp_{2,1} = \vp_2 - \vp_1$，$\vp_{3,1} = \vp_3 - \vp_1$）为三角形的单位法向量。当出现 $C < 0$ 时，全部四个粒子（$\vq, \vp_1, \vp_2, \vp_3$）均参与投影，并按照各自的质量倒数分配位置修正量，从而在消除穿透的同时保持动量守恒。此外，在施加位置修正之前，还必须检查该顶点在三角形平面上的投影点的\term{重心坐标}{barycentric coordinates}，以确保接触点确实落在三角形边界内部。
+
+\subsection{粒子-环境碰撞}
+\label{subsec:ch36-particle-env-collisions}
+
+最简单的碰撞场景是动态粒子与静止不动几何体（如地面平面或凸容器壁面）之间的交互，这类静态几何体充当了仿真计算域的边界。对于位置为 $\vp$ 的粒子与静态平面之间的交互，无穿透条件可表述为关于粒子到该平面有符号距离的约束。
+
+设静态平面满足对平面上任意点 $\vp$ 均有 $\vn\T \vp - d_{\mathrm{rest}} = 0$，其中 $\vn$ 为平面单位法向量，$d_{\mathrm{rest}}$ 为偏移量。则粒子 $\vp$ 的无穿透约束可写为如下不等式：
+\begin{equation}
+  \label{eq:collision:plane_constraint}
+  C(\vp) = \vn\T \vp - d_{\mathrm{rest}} \ge 0.
+\end{equation}
+当粒子违背该约束（即 $C(\vp) < 0$）时，PBD 求解器将其位置投影回边界面上。由于仅有一个动态粒子参与交互，与质量无穷大的静态几何体（其质量倒数为零）相比，该动态粒子承担了满足 $C(\vp) = 0$ 所需的全部位置修正量。这一修正只需将粒子沿平面法向 $\vn$ 推移即可消除穿透。不难想象，这一思路也可以直接推广至更加复杂的静态几何形状。
+
+\subsection{粒子-粒子碰撞}
+\label{subsec:ch36-particle-particle-collisions}
+
+在模拟由离散单元组成的系统（例如颗粒材料）时，必须考虑直接的粒子-粒子碰撞。该约束用于阻止任意两个粒子之间发生重叠。
+
+设两个粒子的位置分别为 $\vp_i$ 与 $\vp_j$，对应半径分别为 $r_i$ 与 $r_j$，则无穿透约束是基于两者球心距的简单不等式：
+\begin{equation}
+  \label{eq:collision:particle_particle_constraint}
+  C(\vp_i, \vp_j) = \norm{\vp_i - \vp_j} - (r_i + r_j) \ge 0.
+\end{equation}
+与线性的平面碰撞约束不同，该约束函数是非线性的，其求解方式与前文讨论的拉伸约束（见\cref{sec:ch33-stretching-constraints}）十分相似：求解器沿连接两球心的连线方向计算将两粒子推开的位置修正量，并按两粒子的质量倒数按比例分配修正量，以保证线动量守恒。
+
+\subsection{位置层面的摩擦效应}
+\label{subsec:ch36-position-level-friction}
+
+摩擦是一种阻碍接触面间相对切向运动的耗散接触力。为了获得更高的数值稳健性，我们可以将摩擦直接纳入位置层面的约束求解中。该方法在两个粒子 $i$ 与 $j$ 之间的无穿透约束求解完成之后施加。
+
+设 $\vp_i$ 与 $\vp_j$ 为当前时间步起始时刻的粒子位置，$\vp_i^*$ 与 $\vp_j^*$ 为已经过无穿透修正后的当前候选位置。核心思想是计算一个摩擦位置修正量，用以阻碍两粒子在该时间步内相对位移的切向分量。
+
+首先，确定整个时间步内的相对位移向量 $\Delta \vp_{\mathrm{rel}}$：
+\[
+  \Delta \vp_{\mathrm{rel}} = (\vp_i^* - \vp_i) - (\vp_j^* - \vp_j).
+\]
+接着，将其投影到由接触法向 $\vn$ 定义的接触切平面上，求得相对位移的切向分量 $\Delta \vp_t$：
+\begin{equation}
+  \label{eq:collision:tangential_displacement_corrected}
+  \Delta \vp_t = \Delta \vp_{\mathrm{rel}} - (\Delta \vp_{\mathrm{rel}} \cdot \vn)\vn.
+\end{equation}
+摩擦模型通过比较切向位移幅值 $\norm{\Delta \vp_t}$ 与静摩擦阈值来决定修正量的大小，其中静摩擦阈值正比于穿透深度 $d$ 与\term{静摩擦系数}{coefficient of static friction} $\mu_s$ 的乘积。
+
+据此计算出一个与 $\Delta \vp_t$ 方向相反的位置修正向量 $\Delta \vp_{\mathrm{friction}}$，并在两粒子之间按质量倒数分配。粒子 $i$ 所获得的位置修正量为：
+\begin{equation}
+  \label{eq:collision:friction_correction}
+  \Delta \vp_i = -\frac{w_i}{w_i + w_j} \times
+  \begin{cases}
+    \Delta \vp_t, & \text{若 } \norm{\Delta \vp_t} \le \mu_s d \quad \text{（静摩擦）}, \\[1.2ex]
+    \Delta \vp_t \min\!\left(\dfrac{\mu_k d}{\norm{\Delta \vp_t}},\, 1\right), & \text{其他情况} \quad \text{（动摩擦）},
+  \end{cases}
+\end{equation}
+其中 $w_i = 1 / m_i$ 为质量倒数，$\mu_k$ 为\term{动摩擦系数}{coefficient of kinetic friction}。式中的负号至关重要，因为摩擦力必须阻碍相对切向位移。在静摩擦情形下，该修正完全抵消相对切向移动；而在动摩擦情形下，修正量的幅值受限于库仑摩擦定律（Coulomb's law）所规定的动摩擦力上限。
+
+\section{基于连续介质力学的约束}
+\label{sec:ch36-continuum-constraints}
+
+尽管距离约束与体积约束等简单几何约束对许多材料行之有效，但直接从连续介质力学原理出发推导约束，能够实现物理上更加严格且表现力更强的仿真。这一途径将基于位置的动力学与有限元方法（FEM）等经典方法深厚的理论基础连接起来，使得在 PBD 中模拟各向异性、弹塑性以及非线性弹性等复杂材料行为成为可能。其核心思想是基于度量材料局部拉伸与剪切的张量——形变梯度——来定义约束。
+
+本节首先回顾离散化形变与应变（见\cref{ch:kinematics-theory}）的必要概念，随后详述构造连续介质约束的两种主要途径：一种是基于应变能（见\cref{ch:strain-energy}）的整体式方法，另一种是直接约束应变张量各个分量的细粒度方法。
+
+\subsection{应变能约束}
+\label{subsec:ch36-strain-energy-constraint}
+
+将标准超弹性材料模型引入 PBD 的最直接方式，就是将其应变能势函数直接作为约束函数。
+
+在四面体网格等离散设定下，通常假设每个单元内部的形变梯度为常量。对于物质空间顶点为 $(\vect{P}_1, \vect{P}_2, \vect{P}_3, \vect{P}_4)$、世界空间顶点为 $(\vp_1, \vp_2, \vp_3, \vp_4)$ 的四面体单元，可由边向量分别定义物质空间形状矩阵 $\mat{D}_m$ 与世界空间形状矩阵 $\mat{D}_s$：
+\[
+  \begin{aligned}
+    \mat{D}_m &= [\vect{P}_1 - \vect{P}_4,\quad \vect{P}_2 - \vect{P}_4,\quad \vect{P}_3 - \vect{P}_4], \\
+    \mat{D}_s &= [\vp_1 - \vp_4,\quad \vp_2 - \vp_4,\quad \vp_3 - \vp_4].
+  \end{aligned}
+\]
+该四面体的形变梯度随即由 $\mF = \mat{D}_s \mat{D}_m\inv$ 给出。注意 $\mat{D}_m\inv$ 是常量矩阵，可以在预处理阶段预先计算。
+
+由形变梯度 $\mF$ 可以导出多种应变度量。最常用的度量之一是与刚体旋转无关的 \term{Green-St.\ Venant 应变张量}{Green-St.\ Venant strain tensor} $\tensor{\varepsilon}$：
+\begin{equation}
+  \label{eq:continuum:green_strain}
+  \tensor{\varepsilon} = \frac{1}{2}(\mF\T \mF - \mI).
+\end{equation}
+与之密切相关的\term{右 Cauchy-Green 形变张量}{right Cauchy-Green deformation tensor} $\mS = \mF\T \mF = 2\tensor{\varepsilon} + \mI$ 在下文构造直接应变约束时尤为实用。当物体未发生形变时，有 $\mF = \mI$，$\mS = \mI$，且 $\tensor{\varepsilon} = \vzero$。
+
+根据广义胡克定律（generalized Hooke's law），可以将应力与应变联系起来\footnote{注意符号区分：在本段广义胡克定律与能量密度表达式中，原书沿用连续介质力学记号以 $\mS$ 表示与 $\tensor{\varepsilon}$ 功共轭的第二类 Piola-Kirchhoff 应力张量，请勿与上文及下一小节表示右 Cauchy-Green 形变张量的 $\mS = \mF\T\mF$ 混淆。}：
+\[
+  \mS = \mC \tensor{\varepsilon},
+\]
+其中 $\mC$ 为材料的弹性本构张量。回顾前文，形变固体的总应变能定义为标量应变能密度场在整个物体区域 $\Omega$ 上的积分：
+\[
+  E_s = \int_{\Omega} \Psi_s \dd\vect{P},
+\]
+其中应变能密度可以用应力与应变表示为：
+\[
+  \Psi_s = \frac{1}{2} \tensor{\varepsilon} : \mS = \frac{1}{2} \tr(\tensor{\varepsilon}\T \mS).
+\]
+
+因此，单个四面体单元的总应变能等于其静止体积 $V_0$ 乘以应变能密度。在未形变状态下，该能量恰好为零。这自然导出了如下应变能约束表述：
+\begin{equation}
+  \label{eq:continuum:energy_constraint}
+  C(\vp_1, \dots, \vp_4) = E_s = V_0 \Psi_s\bigl(\mF(\vp_1, \dots, \vp_4)\bigr) = 0.
+\end{equation}
+
+PBD 求解器需要计算该约束关于各顶点位置的梯度。这一梯度具有深刻的物理意义：它与将当前构型中的力关联至参考构型中面积的\term{第一类 Piola-Kirchhoff 应力张量}{first Piola-Kirchhoff stress tensor} $\mP$ 直接对应。该应力张量是形变梯度的函数，记为 $\mP(\mF)$。应用链式法则，前三个顶点的能量梯度可以紧凑地写成如下矩阵形式：
+\begin{equation}
+  \label{eq:continuum:energy_gradient_tet}
+  \left[ \pdv{E_s}{\vp_1},\ \pdv{E_s}{\vp_2},\ \pdv{E_s}{\vp_3} \right] = V_0 \mP(\mF) \mat{D}_m\invT.
+\end{equation}
+第四个顶点的梯度则由平移不变性条件（即单元所受内力合力必须为零）唯一确定：
+\begin{equation}
+  \label{eq:continuum:energy_gradient_tet4}
+  \pdv{E_s}{\vp_4} = -\sum_{i=1}^{3} \pdv{E_s}{\vp_i}.
+\end{equation}
+上述表述也可以自然推广至由三角形构成的曲面网格。对于静止面积为 $A_0$ 的三角形，约束定义为 $C(\vp) = A_0 \Psi_s(\mF_{\mathrm{tri}})$，其顶点梯度的计算公式完全类似：
+\begin{equation}
+  \label{eq:continuum:energy_gradient_tri}
+  \left[ \pdv{E_s}{\vp_1},\ \pdv{E_s}{\vp_2} \right] = A_0 \mP(\mF_{\mathrm{tri}}) \mat{D}_m\invT
+  \quad \text{以及} \quad
+  \pdv{E_s}{\vp_3} = -\sum_{i=1}^{2} \pdv{E_s}{\vp_i}.
+\end{equation}
+
+\begin{remark}[处理单元翻转]
+  \label{rem:continuum:degenerate_elements}
+  标准本构模型在退化或翻转单元（即 $\det(\mF) \le 0$）上通常没有良定义，这会导致仿真出现数值失稳，是实际应用中至关重要的问题。结合专为抗翻转设计的本构修正技术对能量模型进行扩充，即可稳健地解决这一难题。
+\end{remark}
+
+应变能约束的精妙之处在于其高度的通用性：它并不局限于简单的 St.\ Venant-Kirchhoff 模型等单一材料类型。只需替换相应的应变能密度函数 $\Psi_s$，便可直接支持诸如刻画橡胶类材料的 Neo-Hookean 模型等更复杂且物理更精确的本构模型。这使得 PBD（尤其是引入柔度的 XPBD）能够兼具高保真度与高效率地模拟横向收缩（泊松效应）、各向异性以及弹塑性等丰富的物理现象。
+
+\subsection{直接基于应变的约束}
+\label{subsec:ch36-direct-strain-constraints}
+
+对于需要对材料属性进行更细粒度或更直观调控的应用（尤其是模拟各向异性材料时），针对每一种形变模式分别定义独立的约束往往更具优势。这一方法直接建立在右 Cauchy-Green 形变张量 $\mS = \mF\T \mF$ 的各个分量之上。
+
+\subsubsection{拉伸约束}
+
+张量 $\mS$ 的对角元素 $S_{ii}$ 表示材料沿参考坐标轴方向伸长率的平方；在未形变状态下有 $S_{ii} = 1$。为了确保约束投影呈线性并能在单步内收敛，拉伸约束直接基于伸长率本身（而非其平方）进行构造：
+\begin{equation}
+  \label{eq:continuum:linear_stretch_constraint}
+  C_{\mathrm{stretch}, i}(\vx) = \sqrt{S_{ii}} - 1 = 0.
+\end{equation}
+为每个主轴方向分别定义一个此类约束后，便可以为不同方向独立分配刚度（或柔度）参数，这正是对各向异性抗拉特性进行建模的关键。
+
+\subsubsection{剪切约束}
+
+张量 $\mS$ 的非对角元素 $S_{ij} = \vf_i \cdot \vf_j$（其中 $\vf_k$ 表示形变梯度 $\mF$ 的第 $k$ 个列向量）度量了材料各参考轴之间的剪切变形。然而，直接令 $S_{ij} = 0$ 的朴素约束会将剪切与轴向拉伸耦合在一起。为了单独分离出纯粹的剪切形变，需要对约束做归一化处理，使其仅依赖于形变后材料轴之间的夹角：
+\begin{equation}
+  \label{eq:continuum:decoupled_shear_constraint}
+  C_{\mathrm{shear}, ij}(\vx) = \frac{\vf_i \cdot \vf_j}{\abs{\vf_i}\,\abs{\vf_j}} = 0.
+\end{equation}
+这一表述保证了剪切约束仅负责强制材料轴之间的正交性，而不会干扰控制轴向长度的拉伸约束。这种解耦特性对于直观、独立地调节材料力学响应至关重要。
+
+\section{小结}
+\label{sec:ch36-summary}
+
+至此，我们通过多种多样的约束类型全面探讨了基于位置的动力学核心框架（\cref{sec:ch32-core-framework}）的广泛通用性，展示了其模拟各类物理系统的能力：
+\begin{itemize}
+  \item \textbf{距离与弯曲约束}：为布料提供抗拉伸与抗弯曲能力（见\cref{ch:case-study-cloth-simulation}）；
+  \item \textbf{单边不等式约束}：在位置层面统一处理接触与摩擦（见\cref{sec:ch36-collision-constraints}）；
+  \item \textbf{体积守恒约束}（\cref{sec:ch34-volume-constraints}）：通过四面体局部体积与网格全局体积保持来维持不可压缩性；
+  \item \textbf{密度约束}（\cref{ch:case-study-position-based-fluids}）：借助 SPH 光滑核函数实现基于位置的不可压缩流体仿真；
+  \item \textbf{基于连续介质力学的约束}（\cref{sec:ch36-continuum-constraints}）：通过应变能表述与直接应变分量调控，在 PBD 与超弹性材料本构模型之间架起桥梁。
+\end{itemize}
+这些约束类型共同彰显了 PBD 在单一、高效的统一框架下协同模拟布料、流体、软体以及复杂接触摩擦现象的强大能力。
+

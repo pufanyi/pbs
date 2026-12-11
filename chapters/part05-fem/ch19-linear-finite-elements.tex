@@ -1,0 +1,189 @@
+\chapter{线性有限元}
+\label{ch:linear-finite-elements}
+
+从连续介质层面的控制方程出发，我们结合隐式欧拉（后向欧拉）时间积分格式，推导出了包含 $nd$ 个标量方程的离散弱形式方程组：
+\begin{equation}
+  \label{eq:lec19:discrete_weak_form_BE}
+  \begin{aligned}
+    & M_{\hat{a}b} \frac{x^n_{b|\hat{i}} - (x^{n-1}_{b|\hat{i}} + h V^{n-1}_{b|\hat{i}})}{\dt^2} \\
+    &\quad = \int_{\partial \Omega^0} N_{\hat{a}}(\vX) T_{\hat{i}}(\vX, t^n) \dd s(\vX) - \int_{\Omega^0} N_{\hat{a}, j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd \vX.
+  \end{aligned}
+\end{equation}
+在本章中，我们将首先在\term{线性有限元}{linear finite elements}框架下具体探讨形函数 $N_{\hat{a}}$ 的构造与性质。这一推导也将帮助我们从第一性原理出发，透彻理解前文\cref{ch:case-study-inversion-free-elasticity} 中无翻转超弹性仿真代码背后的数学依据。
+
+本章将重点关注\term{单纯形有限元}{simplex finite elements}。在二维空间中，$2$ 维单纯形即为三角形；本书前文也一直采用三角形网格将连续固体求解域离散化为一组互不重叠的三角形单元集合。
+
+\begin{definition}[单纯形]
+  \label{def:lec19:simplex}
+  $n$ 维\term{单纯形}{simplex}（$n$-simplex）是存在于 $n$ 维空间中、由 $n + 1$ 个顶点张成的几何对象，且无法嵌入任何维数低于 $n$ 的空间中。
+\end{definition}
+
+\section{分段线性位移场}
+\label{sec:ch19-linear-disp-field}
+
+对于固体物质域内顶点为 $\vX_1$、$\vX_2$ 与 $\vX_3$ 的任意一个三角形单元，我们可以利用空间离散插值近似该单元内部任意物质点 $\vX$ 在世界空间中的坐标（参见\cref{eq:lec17:spatial_discretization}）：
+\begin{equation}
+  \label{eq:lec19:2d_interpolation}
+  \hat{\vx}(\vX) = \vx(\vX_1) N_1(\vX) + \vx(\vX_2) N_2(\vX) + \vx(\vX_3) N_3(\vX).
+\end{equation}
+该式给出了二维空间中的函数插值表达，是\cref{exp:lec17:1d_interpolation} 一维分段线性插值的直接推广。此处我们假定：单元内任意一点的世界空间坐标均可仅由该单元三个顶点的世界坐标线性组合插值得到。
+
+线性有限元在\cref{eq:lec19:2d_interpolation} 中选用线性形函数 $N_i$，从而在整个求解域上生成\term{分段线性}{piecewise linear}（即在每个三角形内部为线性）的位移场 $\vu = \hat{\vx}(\vX) - \vX$。在给出形函数 $N$ 关于物质坐标 $\vX$ 的关系之前，我们先引入一个局部参数空间以简化推导。
+
+设参数 $\beta, \gamma \in [0, 1]$ 且满足 $\beta + \gamma \le 1$，则三角形单元 $\vX_1 \vX_2 \vX_3$ 内任意一点 $\vX$ 的物质空间坐标可表示为：
+\[
+  \begin{aligned}
+    \vX(\beta, \gamma) &= \vX_1 + \beta (\vX_2 - \vX_1) + \gamma (\vX_3 - \vX_1) \\
+    &= (1 - \beta - \gamma) \vX_1 + \beta \vX_2 + \gamma \vX_3.
+  \end{aligned}
+\]
+此处 $\vX$ 是关于局部参数 $(\beta, \gamma)$ 的线性（仿射）函数；而在采用线性形函数时，近似世界坐标 $\hat{\vx}$ 又是关于 $\vX$ 的线性函数，因此 $\hat{\vx}$ 必然也是关于 $(\beta, \gamma)$ 的线性函数。
+
+回顾插值节点条件，近似场在顶点处必须严格满足 $\hat{\vx}(\vX_i) = \vx(\vX_i)$。综合上述线性性质与顶点插值条件，便可唯一确定单元内的形变位置近似表达式：
+\[
+  \begin{aligned}
+    \vx(\beta, \gamma) \approx \hat{\vx}(\beta, \gamma) &= \vx_1 + \beta (\vx_2 - \vx_1) + \gamma (\vx_3 - \vx_1) \\
+    &= (1 - \beta - \gamma) \vx_1 + \beta \vx_2 + \gamma \vx_3,
+  \end{aligned}
+\]
+其中简记顶点世界坐标 $\vx(\vX_i)$ 为 $\vx_i$。对比\cref{eq:lec19:2d_interpolation} 可知，局部参数空间下的三个线性形函数分别为：
+\[
+  N_1(\beta, \gamma) = 1 - \beta - \gamma, \quad
+  N_2(\beta, \gamma) = \beta, \quad
+  N_3(\beta, \gamma) = \gamma.
+\]
+
+一个十分巧妙的性质是：有了参数表示 $\vX(\beta, \gamma)$、$\vx(\beta, \gamma)$ 与 $N(\beta, \gamma)$ 之后，在接下来推导和计算\cref{eq:lec17:BE} 离散弱形式中各个积分项时，我们甚至无需显式写出 $\hat{\vx}(\vX)$ 与 $N(\vX)$ 关于 $\vX$ 的展开表达式。
+
+\begin{remark}[单位分解性]
+  \label{rem:lec19:fem_partition}
+  有限元形函数在每个单元内部处处满足\term{单位分解性}{partition of unity}：
+  \[
+    N_1(\beta, \gamma) + N_2(\beta, \gamma) + N_3(\beta, \gamma) = 1, \quad \forall\ \beta, \gamma \in [0, 1] \ \text{且} \ \beta + \gamma \le 1.
+  \]
+  与基于背景网格或无网格粒子的方法相比，有限元方法（FEM）的一大显著优势在于其精确的边界分辨能力：有限元网格的边界节点可以精确布置在连续求解域的几何边界上，所有单元均在域内生成并通过连接边界节点构成离散多边形边界；随着网格分辨率提高，离散边界能够精确收敛至连续域的真实边界。
+
+  相比之下，基于粒子的方法虽然也能在求解域边界上直接采样粒子，但其球对称核函数（形函数）的支集往往会越出固体边界延伸到域外，从而破坏边界附近的单位分解性。这会在物体外侧产生一层人为的“偏软”边界层，导致边界处内力与边界条件计算不准确。而有限元形函数仅在各自所属的单元内部非零，且在每个单元内处处严格满足单位分解性。
+\end{remark}
+
+\section{质量矩阵与质量集中}
+\label{sec:ch19-mass-matrix}
+
+回顾\cref{ch:discretization-of-weak-forms} 中一致质量矩阵的定义：
+\begin{equation}
+  \label{eq:lec19:mass_matrix}
+  M_{ab} = \int_{\Omega^0} R(\vX, 0) N_a(\vX) N_b(\vX) \dd \vX.
+\end{equation}
+当固体求解域被离散化为三角形单元集合 $\mathcal{T}$ 后，全域积分可分解为各三角形单元积分之和：
+\begin{equation}
+  \label{eq:lec19:mass_matrix_sum_tri}
+  M_{ab} = \sum_{e \in \mathcal{T}} \int_{\Omega^0_e} R(\vX, 0) N_a(\vX) N_b(\vX) \dd \vX,
+\end{equation}
+其中 $\Omega^0_e$ 表示三角形单元 $e$ 在物质空间中所占的区域。注意对于线性三角形单元，由于形函数 $N_i$ 仅在节点 $i$ 的关联三角形（incident triangles）上非零，求和时只需考虑同时以节点 $a$ 和节点 $b$ 作为顶点的三角形单元。
+
+将积分变量从物质坐标 $\vX$ 变换为局部参数 $(\beta, \gamma)$，可得：
+\begin{equation}
+  \label{eq:lec19:mass_matrix_per_tri_param}
+  \begin{aligned}
+    &\int_{\Omega^0_e} R(\vX, 0) N_a(\vX) N_b(\vX) \dd \vX \\
+    &\quad = \int_0^1 \int_0^{1-\beta} R(\beta, \gamma, 0) N_a(\beta, \gamma) N_b(\beta, \gamma) \abs*{\det\!\left(\pdv{\vX}{(\beta, \gamma)}\right)} \dd\gamma \dd\beta.
+  \end{aligned}
+\end{equation}
+为简便起见，将当前三角形单元 $e$ 的三个顶点记为 $\vX_1$、$\vX_2$ 与 $\vX_3$，则坐标变换的雅可比行列式绝对值为：
+\[
+  \abs*{\det\!\left(\pdv{\vX}{(\beta, \gamma)}\right)} = \abs{\det([\vX_2 - \vX_1,\ \vX_3 - \vX_1])} = 2 A_e,
+\]
+其中 $A_e$ 为三角形单元 $e$ 在物质空间中的面积。在单元内部，$N_a$ 与 $N_b$ 依顶点编号 $a$ 和 $b$ 在该三角形中的局部次序分别取 $1 - \beta - \gamma$、$\beta$ 或 $\gamma$。例如，若节点 $a$ 和 $b$ 分别对应三角形 $e$ 的第 $2$ 个与第 $3$ 个顶点，则 $N_a = \beta$、$N_b = \gamma$。假定单元内参考质量密度均匀（记为常数 $R$），便可解析算出非对角质量积分：
+\begin{equation}
+  \label{eq:lec19:mass_matrix_per_tri_betagamma}
+  \begin{aligned}
+    \int_{\Omega^0_e} R(\vX, 0) N_a(\vX) N_b(\vX) \dd \vX
+    &= 2 R A_e \int_0^1 \int_0^{1-\beta} \beta \gamma \dd\gamma \dd\beta \\
+    &= 2 R A_e \int_0^1 \left. \frac{1}{2} \beta \gamma^2 \right|_{\gamma=0}^{\gamma=1-\beta} \dd\beta \\
+    &= R A_e \int_0^1 \beta (1 - \beta)^2 \dd\beta \\
+    &= R A_e \left.\left(\frac{\beta^2}{2} - \frac{2\beta^3}{3} + \frac{\beta^4}{4}\right)\right|_{\beta=0}^{\beta=1} = \frac{1}{12} R A_e.
+  \end{aligned}
+\end{equation}
+
+进一步应用质量集中（mass lumping），有 $M^{\mathrm{lump}}_{ab} = \delta_{ab} \sum_c M_{ac}$，即集中质量矩阵的所有非对角元均为 $0$，而对角元为：
+\begin{equation}
+  \label{eq:lec19:lumped_mass_matrix_sum_tri}
+  M_{aa}^{\mathrm{lump}} = \sum_{e \in \mathcal{T}} \sum_{b \in \mathcal{V}} \int_{\Omega^0_e} R(\vX, 0) N_a(\vX) N_b(\vX) \dd \vX,
+\end{equation}
+其中 $\mathcal{V}$ 为网格全部节点的集合。同样地，得益于形函数 $N$ 的局部支集性质，对于节点 $a$ 的任意一个关联三角形单元 $e \in \mathcal{T}(a)$（不妨设节点 $a$ 对应局部第 $2$ 个顶点，即 $N_a = \beta$），内层求和指标 $b$ 只需遍历该三角形的三个顶点即可：
+\begin{equation}
+  \label{eq:lec19:lumped_mass_matrix_sum_tri_param}
+  \begin{aligned}
+    M_{aa}^{\mathrm{lump}} &= \sum_{e \in \mathcal{T}(a)} 2 R A_e \left( \int_0^1 \int_0^{1-\beta} \beta (1 - \beta - \gamma) \dd\gamma \dd\beta + \int_0^1 \int_0^{1-\beta} \beta^2 \dd\gamma \dd\beta \right. \\
+    &\qquad\qquad\qquad\quad \left. + \int_0^1 \int_0^{1-\beta} \beta \gamma \dd\gamma \dd\beta \right) \\
+    &= \sum_{e \in \mathcal{T}(a)} 2 R A_e \int_0^1 \int_0^{1-\beta} \beta \dd\gamma \dd\beta = \sum_{e \in \mathcal{T}(a)} 2 R A_e \int_0^1 \left.\beta \gamma\right|_{\gamma=0}^{\gamma=1-\beta} \dd\beta \\
+    &= \sum_{e \in \mathcal{T}(a)} 2 R A_e \int_0^1 \beta (1 - \beta) \dd\beta = \sum_{e \in \mathcal{T}(a)} 2 R A_e \left.\left(\frac{\beta^2}{2} - \frac{\beta^3}{3}\right)\right|_{\beta=0}^{\beta=1} \\
+    &= \sum_{e \in \mathcal{T}(a)} \frac{1}{3} R A_e,
+  \end{aligned}
+\end{equation}
+其中 $\mathcal{T}(a)$ 表示与节点 $a$ 关联的所有三角形单元的集合。这一结果也从理论上严格解释了为何在\cref{ch:case-study-inversion-free-elasticity} 初始化各节点质量时，我们只需遍历所有三角形单元，计算出每个三角形的总质量 $R A_e$ 并将其三等分均匀累加到三个顶点上。计算出质量矩阵后，离散弱形式中的动量变化（惯性）项与外体积力（如重力）项及其对应的能量形式便可迎刃而解。
+
+\section{弹性力项}
+\label{sec:ch19-elasticity-term}
+
+对于离散弱形式方程组（\cref{eq:lec19:discrete_weak_form_BE}）中的弹性内力积分项 $\int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd \vX$，我们可以先将其改写为矩阵-向量乘积分量形式，并分解为各三角形单元 $e$ 上的积分之和：
+\begin{equation}
+  \label{eq:lec19:elastic_integral}
+  \begin{aligned}
+    \int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd \vX
+    &= \int_{\Omega^0} \bigl(\mP(\vX, t^n) \grad^{\vX} N_{\hat{a}}(\vX)\bigr)_{\hat{i}} \dd \vX \\
+    &= \sum_{e \in \mathcal{T}} \int_{\Omega^0_e} \bigl(\mP(\vX, t^n) \grad^{\vX} N_{\hat{a}}(\vX)\bigr)_{\hat{i}} \dd \vX.
+  \end{aligned}
+\end{equation}
+与质量矩阵类似，该求和同样只需遍历节点 $\hat{a}$ 的所有关联三角形单元。
+
+回顾\cref{ch:strain-energy} 与\cref{ch:stress-and-derivatives} 可知，要计算第一类 Piola-Kirchhoff 应力 $\mP(\vX, t^n)$，只需先求出形变梯度 $\mF(\vX, t^n)$。而由\cref{ch:kinematics-theory} 的运动学定义可知 $\mF = \pdv{\vx}{\vX}$。以局部参数空间变量 $(\beta, \gamma)$ 作为中间变量应用链式法则，可得：
+\begin{equation}
+  \label{eq:lec19:compute_F}
+  \begin{aligned}
+    \mF &= \pdv{\vx}{(\beta, \gamma)} \left(\pdv{\vX}{(\beta, \gamma)}\right)\inv
+    \approx \pdv{\hat{\vx}}{(\beta, \gamma)} \left(\pdv{\vX}{(\beta, \gamma)}\right)\inv \\
+    &= [\vx_2 - \vx_1,\ \vx_3 - \vx_1] [\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv,
+  \end{aligned}
+\end{equation}
+这与前文\cref{ch:case-study-inversion-free-elasticity} 代码实现中基于几何边向量映射导出的公式（\cref{eq:lec15:compute_F}）完全一致！由此也可以清楚地看到：在线性有限元下，形变梯度场 $\mF$ 在整个参考域 $\Omega^0$ 上是分段常数的（即在每个三角形内部为常矩阵），从而第一类 Piola-Kirchhoff 应力场 $\mP$ 在每个三角形内同样为常数。
+
+接下来考察形函数关于物质坐标的梯度 $\grad^{\vX} N_{\hat{a}}(\vX)$。根据节点 $\hat{a}$ 在三角形 $e$ 中对应的局部顶点编号（$1$、$2$ 或 $3$），再次借助参数变量 $(\beta, \gamma)$ 应用链式法则可得：
+\[
+  \begin{aligned}
+    \grad^{\vX} N_1(\vX) &= \pdv{(1 - \beta - \gamma)}{\vX} = \left(\pdv{(1 - \beta - \gamma)}{(\beta, \gamma)} \left(\pdv{\vX}{(\beta, \gamma)}\right)\inv\right)\T \\
+    &= \bigl([-1,\ -1] [\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv\bigr)\T, \\
+    \grad^{\vX} N_2(\vX) &= \pdv{\beta}{\vX} = \left(\pdv{\beta}{(\beta, \gamma)} \left(\pdv{\vX}{(\beta, \gamma)}\right)\inv\right)\T \\
+    &= \bigl([1,\ 0] [\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv\bigr)\T, \\
+    \grad^{\vX} N_3(\vX) &= \pdv{\gamma}{\vX} = \left(\pdv{\gamma}{(\beta, \gamma)} \left(\pdv{\vX}{(\beta, \gamma)}\right)\inv\right)\T \\
+    &= \bigl([0,\ 1] [\vX_2 - \vX_1,\ \vX_3 - \vX_1]\inv\bigr)\T.
+  \end{aligned}
+\]
+由此可见，$\mP(\vX, t^n) \grad^{\vX} N_{\hat{a}}(\vX)$ 在任意三角形单元 $e$ 内部也是常向量；不仅如此，结合\cref{eq:lec19:compute_F} 对 $\vx_{\hat{a}}$ 求偏导，立即可知该常向量恰好等于单元应变能密度 $\Psi_e$ 关于节点位置 $\vx_{\hat{a}}$ 的偏导数：
+\[
+  \pdv{\Psi_e}{\vx_{\hat{a}}}
+  = \pdv{\Psi_e}{\mF} \pdv{\mF}{\vx_{\hat{a}}}
+  = \mP \grad^{\vX} N_{\hat{a}}.
+\]
+将 $\pdv{\Psi_e}{\vx_{\hat{a}}}$ 代回\cref{eq:lec19:elastic_integral}，便得到：
+\[
+  \begin{aligned}
+    \int_{\Omega^0} N_{\hat{a},j}(\vX) P_{\hat{i}j}(\vX, t^n) \dd \vX
+    &= \sum_{e \in \mathcal{T}} \int_{\Omega^0_e} \bigl(\mP(\vX, t^n) \grad^{\vX} N_{\hat{a}}(\vX)\bigr)_{\hat{i}} \dd \vX \\
+    &= \sum_{e \in \mathcal{T}} \int_{\Omega^0_e} \left(\pdv{\Psi_e}{\vx_{\hat{a}}}\right)_{\hat{i}} \dd \vX \\
+    &= \sum_{e \in \mathcal{T}} A_e \left(\pdv{\Psi_e}{\vx_{\hat{a}}}\right)_{\hat{i}},
+  \end{aligned}
+\]
+这正是\cref{ch:case-study-inversion-free-elasticity} 中计算节点弹性内力（负势能梯度）的精确表达式！同时这一推导也表明，离散系统的总弹性势能可直接计算为 $\sum_{e \in \mathcal{T}} A_e \Psi_e$，对应于空间离散前的连续积分 $\int_{\Omega^0} \Psi(\vX) \dd \vX$。
+
+\begin{remark}[线性有限元的含义]
+  \label{rem:lec19:linear_FEM_elasticity}
+  “线性有限元”（Linear FEM）中的“线性”是指形变位置 $\vx$ 被离散近似为关于物质坐标 $\vX$ 的分段线性函数，但所采用的弹性本构模型本身完全可以是非线性的——也就是说，第一类 Piola-Kirchhoff 应力 $\mP$ 依然可以是形变梯度 $\mF$ 的非线性函数（如 Neo-Hookean 模型）。
+\end{remark}
+
+\section{小结}
+\label{sec:ch19-summary}
+
+基于经时间与空间离散后的控制方程弱形式，本章系统推导了在线性有限元设定下计算质量矩阵、形变梯度与节点弹性内力的具体方法，所有结论均与前文\cref{ch:case-study-inversion-free-elasticity} 中的工程代码实现严密吻合。
+
+在线性有限元中，世界空间坐标 $\vx$ 被近似为物质坐标 $\vX$ 的分段线性函数：近似场 $\hat{\vx}(\vX)$ 在每个三角形单元内部为线性函数，并在相邻单元公共边上保持 $C^0$ 连续。通过引入局部参数 $(\beta, \gamma)$ 参数化每个三角形单元上的点，我们简洁地确定了插值顶点位移的线性形函数并导出了分段常数的形变梯度 $\mF$，进而通过对 $(\beta, \gamma)$ 积分解析求出了质量矩阵（及集中质量）与弹性内力项。
